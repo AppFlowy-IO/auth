@@ -36,9 +36,12 @@ func traceChiRoutesSafely(r *http.Request) {
 		}
 	}()
 
-	routePattern := getChiRoutePattern(r)
+	route := semconv.HTTPRouteKey.String(getChiRoutePattern(r))
 	span := trace.SpanFromContext(r.Context())
-	span.SetAttributes(semconv.HTTPRouteKey.String(routePattern))
+	span.SetAttributes(route)
+	if labeler, ok := otelhttp.LabelerFromContext(r.Context()); ok {
+		labeler.Add(route)
+	}
 }
 
 // traceChiRouteURLParamsSafely attempts to extract the Chi RouteContext
@@ -117,16 +120,6 @@ func countStatusCodesSafely(w *interceptingResponseWriter, r *http.Request, coun
 	)
 }
 
-func addMetricAttributes(r *http.Request) []attribute.KeyValue {
-	routePattern := getChiRoutePattern(r)
-	routePatternAttr := semconv.HTTPRouteKey.String(routePattern)
-	out := []attribute.KeyValue{
-		routePatternAttr,
-	}
-
-	return out
-}
-
 // RequestTracing returns an HTTP handler that traces all HTTP requests coming
 // in. Supports Chi routers, so this should be one of the first middlewares on
 // the router.
@@ -163,11 +156,7 @@ func RequestTracing() func(http.Handler) http.Handler {
 			}
 		}
 
-		otelHandler := otelhttp.NewHandler(
-			http.HandlerFunc(fn),
-			"api",
-			otelhttp.WithMetricAttributesFn(addMetricAttributes),
-		)
+		otelHandler := otelhttp.NewHandler(http.HandlerFunc(fn), "api")
 
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// there is a vulnerability with otelhttp where
