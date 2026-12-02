@@ -40,6 +40,9 @@ func TestDispatch(t *testing.T) {
 		errStr string
 	}
 
+	// An aborted request exercises transport failures independently of other local services.
+	abortConnection := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+
 	cases := []testCase{
 
 		{
@@ -107,10 +110,8 @@ func TestDispatch(t *testing.T) {
 		},
 
 		{
-			desc: "fail - net timeout",
-			cfg: conf.ExtensibilityPointConfiguration{
-				URI: "http://0.0.0.0:8000",
-			},
+			desc:   "fail - net timeout",
+			hr:     abortConnection,
 			errStr: "422: Failed to reach hook after maximum retries",
 		},
 
@@ -120,9 +121,7 @@ func TestDispatch(t *testing.T) {
 				WithTimeout(time.Second/10),
 				WithBackoff(time.Minute),
 			),
-			cfg: conf.ExtensibilityPointConfiguration{
-				URI: "http://0.0.0.0:8000",
-			},
+			hr:     abortConnection,
 			errStr: "422: Failed to reach hook within maximum time of 0.100000 seconds",
 		},
 

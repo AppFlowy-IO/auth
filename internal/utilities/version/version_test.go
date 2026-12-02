@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -81,7 +82,8 @@ func TestVersionInitVersionMetrics(t *testing.T) {
 
 func TestVersionParseSemver(t *testing.T) {
 	cases := []struct {
-		str, err          string
+		str               string
+		err               error
 		maj, min, pat, rc uint64
 	}{
 		{str: "2.187.3-rc.2-g33b87ae0", maj: 2, min: 187, pat: 3, rc: 2},
@@ -145,8 +147,8 @@ func TestVersionParseSemver(t *testing.T) {
 		{str: "2.165.1-rc.1.5", maj: 2, min: 165, pat: 1, rc: 1},
 		{str: "2.165.1-rc1.5", maj: 2, min: 165, pat: 1, rc: 1},
 
-		{str: "", err: "Invalid Semantic Version"},
-		{str: "abc", err: "Invalid Semantic Version"},
+		{str: "", err: semver.ErrInvalidSemVer},
+		{str: "abc", err: semver.ErrInvalidSemVer},
 	}
 
 	for idx, tc := range cases {
@@ -169,13 +171,8 @@ func TestVersionParseSemver(t *testing.T) {
 		}
 
 		vi, err := parseSemver(tc.str)
-		if tc.err != "" {
-			if err == nil {
-				t.Fatal("exp non-nil err")
-			}
-			if exp, got := tc.err, err.Error(); !strings.Contains(got, exp) {
-				t.Fatalf("exp err %q to contain %q", got, exp)
-			}
+		if tc.err != nil {
+			require.ErrorIs(t, err, tc.err)
 			continue
 		}
 		if err != nil {
