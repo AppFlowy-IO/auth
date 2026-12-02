@@ -129,6 +129,9 @@ func TestConnection(t *testing.T) {
 			"statement_cache_mode=prepare",
 			"prefer_simple_protocol=true",
 			"prefer_simple_protocol=false",
+			"min_read_buffer_size=8192",
+			// accepted by v5, but its default mode then fails every query
+			"statement_cache_capacity=0",
 		}
 		for _, option := range options {
 			config := mustConfig(t)

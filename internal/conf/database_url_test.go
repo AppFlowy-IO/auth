@@ -144,6 +144,97 @@ func TestTranslateLegacyDatabaseURLOptions(t *testing.T) {
 			exp:  base + "?default_query_exec_mode=describe_exec",
 			warn: []string{"prefer_simple_protocol and statement_cache_mode", "default_query_exec_mode is set"},
 		},
+
+		// min_read_buffer_size has no v5 equivalent
+		{
+			name: "min_read_buffer_size is removed",
+			from: base + "?min_read_buffer_size=8192&search_path=auth",
+			exp:  base + "?search_path=auth",
+			warn: []string{"min_read_buffer_size", "was removed"},
+		},
+		{
+			name: "min_read_buffer_size as the only option",
+			from: base + "?min_read_buffer_size=8192",
+			exp:  base,
+			warn: []string{"min_read_buffer_size", "was removed"},
+		},
+		{
+			name: "min_read_buffer_size whatever its value, every occurrence",
+			from: base + "?min_read_buffer_size=big&sslmode=disable&min_read_buffer_size=%zz",
+			exp:  base + "?sslmode=disable",
+			warn: []string{"min_read_buffer_size", "was removed"},
+		},
+		{
+			name: "min_read_buffer_size with describe",
+			from: base + "?min_read_buffer_size=8192&statement_cache_mode=describe",
+			exp:  base + "?default_query_exec_mode=cache_describe",
+			warn: []string{"statement_cache_mode", "default_query_exec_mode=cache_describe", "min_read_buffer_size"},
+		},
+		{
+			name: "min_read_buffer_size with an explicit mode",
+			from: base + "?default_query_exec_mode=exec&min_read_buffer_size=8192",
+			exp:  base + "?default_query_exec_mode=exec",
+			warn: []string{"min_read_buffer_size", "was removed"},
+		},
+
+		// statement_cache_capacity=0 leaves v5's default mode without its cache
+		{
+			name: "zero statement cache capacity describes every query",
+			from: base + "?search_path=auth&statement_cache_capacity=0",
+			exp:  base + "?search_path=auth&statement_cache_capacity=0&default_query_exec_mode=describe_exec",
+			warn: []string{"statement_cache_capacity=0", "default_query_exec_mode=describe_exec"},
+		},
+		{
+			name: "negative statement cache capacity",
+			from: base + "?statement_cache_capacity=-1",
+			exp:  base + "?statement_cache_capacity=-1&default_query_exec_mode=describe_exec",
+			warn: []string{"statement_cache_capacity=-1", "default_query_exec_mode=describe_exec"},
+		},
+		{
+			name: "percent-encoded zero statement cache capacity",
+			from: base + "?statement_cache_capacity=%30",
+			exp:  base + "?statement_cache_capacity=%30&default_query_exec_mode=describe_exec",
+			warn: []string{"statement_cache_capacity=0", "default_query_exec_mode=describe_exec"},
+		},
+		{
+			name: "like pgx v5, the last statement cache capacity counts",
+			from: base + "?statement_cache_capacity=100&statement_cache_capacity=0",
+			exp:  base + "?statement_cache_capacity=100&statement_cache_capacity=0&default_query_exec_mode=describe_exec",
+			warn: []string{"statement_cache_capacity=0", "default_query_exec_mode=describe_exec"},
+		},
+		{
+			name: "positive statement cache capacity",
+			from: base + "?statement_cache_capacity=0&statement_cache_capacity=100",
+			exp:  base + "?statement_cache_capacity=0&statement_cache_capacity=100",
+		},
+		{
+			name: "statement cache capacity the driver will refuse",
+			from: base + "?statement_cache_capacity=none",
+			exp:  base + "?statement_cache_capacity=none",
+		},
+		{
+			name: "zero statement cache capacity with an explicit mode",
+			from: base + "?statement_cache_capacity=0&default_query_exec_mode=cache_describe",
+			exp:  base + "?statement_cache_capacity=0&default_query_exec_mode=cache_describe",
+		},
+		{
+			name: "zero statement cache capacity with the prepare cache mode",
+			from: base + "?statement_cache_mode=prepare&statement_cache_capacity=0",
+			exp:  base + "?statement_cache_capacity=0&default_query_exec_mode=describe_exec",
+			warn: []string{"statement_cache_mode", "statement_cache_capacity=0", "default_query_exec_mode=describe_exec"},
+		},
+		{
+			name: "zero statement cache capacity with simple protocol",
+			from: base + "?statement_cache_capacity=0&prefer_simple_protocol=true",
+			exp:  base + "?statement_cache_capacity=0&default_query_exec_mode=cache_describe",
+			warn: []string{"prefer_simple_protocol", "default_query_exec_mode=cache_describe"},
+		},
+		{
+			name: "zero statement cache capacity with min_read_buffer_size",
+			from: base + "?min_read_buffer_size=8192&statement_cache_capacity=0",
+			exp:  base + "?statement_cache_capacity=0&default_query_exec_mode=describe_exec",
+			warn: []string{"min_read_buffer_size", "statement_cache_capacity=0", "default_query_exec_mode=describe_exec"},
+		},
 	}
 
 	for _, test := range tests {
