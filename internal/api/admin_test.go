@@ -494,6 +494,39 @@ func (ts *AdminTestSuite) TestAdminUserUpdate() {
 	}
 }
 
+func (ts *AdminTestSuite) TestAdminPasswordResetClearsChosenPassword() {
+	t := ts.T()
+	email := "reset@example.com"
+	temporary := "provisioned-password"
+	var user models.User
+	requirePasswordFlowOK(t, ts.API, http.MethodPost, "/admin/users", ts.token,
+		AdminUserParams{Email: email, EmailConfirm: true, Password: &temporary}, &user)
+
+	signIn := func(password string) string {
+		var session AccessTokenResponse
+		requirePasswordFlowOK(t, ts.API, http.MethodPost, "/token?grant_type=password", "",
+			PasswordGrantParams{Email: email, Password: password}, &session)
+		require.NotEmpty(t, session.Token)
+		return session.Token
+	}
+	token := signIn(temporary)
+	requirePasswordFlowOK(t, ts.API, http.MethodPost, "/user/change-password", token,
+		UserChangePasswordParams{Password: "chosen-by-user"}, nil)
+
+	path := "/admin/users/" + user.ID.String()
+	requirePasswordFlowOK(t, ts.API, http.MethodPut, path, ts.token,
+		AdminUserParams{UserMetaData: map[string]interface{}{"name": "Updated"}}, nil)
+	requireChosenPasswordStatus(t, ts.API, token, true)
+
+	replacement := "admin-replacement"
+	requirePasswordFlowOK(t, ts.API, http.MethodPut, path, ts.token, AdminUserParams{Password: &replacement}, nil)
+	token = signIn(replacement)
+	requireChosenPasswordStatus(t, ts.API, token, false)
+	requirePasswordFlowOK(t, ts.API, http.MethodPost, "/user/change-password", token,
+		UserChangePasswordParams{Password: "chosen-after-reset"}, nil)
+	requireChosenPasswordStatus(t, ts.API, token, true)
+}
+
 func (ts *AdminTestSuite) TestAdminUserUpdatePasswordFailed() {
 	u, err := models.NewUser("12345678", "test1@example.com", "test", ts.Config.JWT.Aud, nil)
 	require.NoError(ts.T(), err, "Error making new user")
