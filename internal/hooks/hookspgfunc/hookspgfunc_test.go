@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/e2e"
@@ -15,23 +17,21 @@ import (
 type M = map[string]any
 
 func TestDispatch(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
-	defer cancel()
-
 	globalCfg := e2e.Must(e2e.Config())
 	db := e2e.Must(e2e.Conn(globalCfg))
+	defer db.Close()
 
 	type testCase struct {
-		ctx    context.Context
-		desc   string
-		tx     *storage.Connection
-		dr     *Dispatcher
-		cfg    conf.ExtensibilityPointConfiguration
-		sql    string
-		req    any
-		exp    any
-		err    error
-		errStr string
+		desc     string
+		tx       *storage.Connection
+		dr       *Dispatcher
+		cfg      conf.ExtensibilityPointConfiguration
+		sql      string
+		req      any
+		exp      any
+		err      error
+		errStr   string
+		sqlState string
 	}
 
 	cases := []testCase{
@@ -70,28 +70,23 @@ func TestDispatch(t *testing.T) {
 		},
 
 		{
-			desc: "pass - small sleep of 50ms within timeout (100ms)",
+			desc: "pass - hook sees the configured statement timeout",
 			cfg: conf.ExtensibilityPointConfiguration{
-				URI:      `pg-functions://postgres/auth/v0pgfunc_test_sleep_timeout`,
-				HookName: `"auth"."v0pgfunc_test_sleep_timeout"`,
+				URI:      `pg-functions://postgres/auth/v0pgfunc_test_statement_timeout`,
+				HookName: `"auth"."v0pgfunc_test_statement_timeout"`,
 			},
-			dr: New(
-				db,
-				WithTimeout(time.Millisecond*100),
-			),
-			req: M{"user": M{"ID": "16e3c032-a7ea-4388-b880-756c0d02202c"}},
-			exp: M{"user": M{"ID": "16e3c032-a7ea-4388-b880-756c0d02202c"}},
+			dr:  New(db, WithTimeout(3*time.Second)),
+			req: M{},
+			exp: M{"statement_timeout": "3s"},
 			sql: `
-				create or replace function v0pgfunc_test_sleep_timeout(input jsonb)
-				returns json as $$
-				begin
-					PERFORM pg_sleep(0.05);
-					return input;
-				end; $$ language plpgsql;`,
+				create or replace function v0pgfunc_test_statement_timeout(input jsonb)
+				returns json language sql as $$
+					select json_build_object('statement_timeout', current_setting('statement_timeout'));
+				$$;`,
 		},
 
 		{
-			desc: "fail - small sleep of 50ms within timeout (40ms)",
+			desc: "fail - database cancels a hook that exceeds its statement timeout",
 			cfg: conf.ExtensibilityPointConfiguration{
 				URI:      `pg-functions://postgres/auth/v0pgfunc_test_sleep_timeout`,
 				HookName: `"auth"."v0pgfunc_test_sleep_timeout"`,
@@ -106,10 +101,10 @@ func TestDispatch(t *testing.T) {
 				create or replace function v0pgfunc_test_sleep_timeout(input jsonb)
 				returns json as $$
 				begin
-					PERFORM pg_sleep(0.05);
+					PERFORM pg_sleep(5);
 					return input;
 				end; $$ language plpgsql;`,
-			errStr: `ERROR: canceling statement due to statement timeout`,
+			sqlState: pgerrcode.QueryCanceled,
 		},
 
 		{
@@ -118,8 +113,8 @@ func TestDispatch(t *testing.T) {
 				URI:      `pg-functions://postgres/auth/v0pgfunc_test_NOT_EXIST`,
 				HookName: `"auth"."v0pgfunc_test_NOT_EXIST"`,
 			},
-			req:    M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
-			errStr: "auth.v0pgfunc_test_NOT_EXIST(unknown) does not exist",
+			req:      M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
+			sqlState: pgerrcode.UndefinedFunction,
 		},
 
 		{
@@ -128,9 +123,9 @@ func TestDispatch(t *testing.T) {
 				URI:      `pg-functions://postgres/auth/v0pgfunc_test_NOT_EXIST`,
 				HookName: `"auth"."v0pgfunc_test_NOT_EXIST"`,
 			},
-			tx:     db,
-			req:    M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
-			errStr: "auth.v0pgfunc_test_NOT_EXIST(unknown) does not exist",
+			tx:       db,
+			req:      M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
+			sqlState: pgerrcode.UndefinedFunction,
 		},
 
 		{
@@ -143,8 +138,8 @@ func TestDispatch(t *testing.T) {
 				db,
 				WithTimeout(-time.Millisecond),
 			),
-			req:    M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
-			errStr: "ERROR: -1 ms is outside the valid range for parameter",
+			req:      M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
+			sqlState: pgerrcode.InvalidParameterValue,
 		},
 
 		{
@@ -157,8 +152,8 @@ func TestDispatch(t *testing.T) {
 				db,
 				WithTimeout(time.Millisecond*100),
 			),
-			req:    M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
-			errStr: "ERROR: syntax error at or near",
+			req:      M{"user": M{"ID": uuid.Must(uuid.NewV4())}},
+			sqlState: pgerrcode.SyntaxError,
 		},
 
 		{
@@ -218,10 +213,8 @@ func TestDispatch(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.desc, func(t *testing.T) {
-			testCtx := tc.ctx
-			if testCtx == nil {
-				testCtx = ctx
-			}
+			testCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
 
 			dr := tc.dr
 			if dr == nil {
@@ -241,6 +234,12 @@ func TestDispatch(t *testing.T) {
 			cfg := tc.cfg
 			res := M{}
 			err := dr.Dispatch(testCtx, &cfg, tx, tc.req, &res)
+			if tc.sqlState != "" {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				require.Equal(t, tc.sqlState, pgErr.Code)
+				return
+			}
 			if tc.err != nil {
 				require.Error(t, err)
 				require.Equal(t, tc.err, err)

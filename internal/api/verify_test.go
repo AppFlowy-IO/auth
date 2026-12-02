@@ -103,6 +103,7 @@ func (ts *VerifyTestSuite) TestVerifyPasswordRecovery() {
 		ts.Run(c.desc, func() {
 			// Reset user
 			u.EmailConfirmedAt = nil
+			u.IsNonDefaultPassword = true
 			require.NoError(ts.T(), ts.API.db.Update(u))
 			require.NoError(ts.T(), models.ClearAllOneTimeTokensForUser(ts.API.db, u.ID))
 
@@ -124,6 +125,7 @@ func (ts *VerifyTestSuite) TestVerifyPasswordRecovery() {
 
 			assert.WithinDuration(ts.T(), time.Now(), *u.RecoverySentAt, 1*time.Second)
 			assert.False(ts.T(), u.IsConfirmed())
+			require.True(ts.T(), u.IsNonDefaultPassword)
 
 			recoveryToken := u.RecoveryToken
 
@@ -137,6 +139,7 @@ func (ts *VerifyTestSuite) TestVerifyPasswordRecovery() {
 			u, err = models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
 			require.NoError(ts.T(), err)
 			assert.True(ts.T(), u.IsConfirmed())
+			require.False(ts.T(), u.IsNonDefaultPassword, "verified recovery allows choosing a replacement password")
 
 			if c.isPKCE {
 				rURL, _ := w.Result().Location()
@@ -324,6 +327,16 @@ func (ts *VerifyTestSuite) TestExpiredConfirmationToken() {
 	assert.Equal(ts.T(), apierrors.ErrorCodeOTPExpired, f.Get("error_code"))
 	assert.Equal(ts.T(), "Email link is invalid or has expired", f.Get("error_description"))
 	assert.Equal(ts.T(), "access_denied", f.Get("error"))
+}
+
+func TestOTPMismatchDiagnosticRedactsTokens(t *testing.T) {
+	now := time.Now()
+	const submitted, stored = "synthetic-submitted-token", "synthetic-stored-token"
+	valid, err := isOtpValid(submitted, stored, &now, 60)
+	require.False(t, valid)
+	require.ErrorContains(t, err, "mismatched token")
+	require.NotContains(t, err.Error(), submitted)
+	require.NotContains(t, err.Error(), stored)
 }
 
 func (ts *VerifyTestSuite) TestInvalidOtp() {
@@ -1648,6 +1661,72 @@ func (ts *VerifyTestSuite) TestPasswordRecoveryResetsIsNonDefaultPassword() {
 	u = ts.passwordUser(email)
 	require.False(ts.T(), u.IsNonDefaultPassword, "a verified recovery resets IsNonDefaultPassword")
 	ts.keepsItsPassword(u, "a recovery does not remove the password; the user may remember it after all")
+}
+
+// requirePasswordFlowOK exercises one successful request in a password lifecycle.
+func requirePasswordFlowOK(t *testing.T, api *API, method, path, token string, params, result any) {
+	t.Helper()
+	var body bytes.Buffer
+	if params != nil {
+		require.NoError(t, json.NewEncoder(&body).Encode(params))
+	}
+	req := httptest.NewRequest(method, path, &body)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	api.handler.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, "%s %s: %s", method, path, w.Body.String())
+	if result != nil {
+		require.NoError(t, json.NewDecoder(w.Body).Decode(result))
+	}
+}
+
+func requireChosenPasswordStatus(t *testing.T, api *API, token string, chosen bool) {
+	t.Helper()
+	var info map[string]any
+	requirePasswordFlowOK(t, api, http.MethodGet, "/user/auth-info", token, nil, &info)
+	require.Equal(t, chosen, info["is_non_default_password"])
+}
+
+func (ts *VerifyTestSuite) TestVerifyEmailOTPChosenPassword() {
+	t := ts.T()
+	const email = "test@example.com"
+	user := ts.passwordUser(email)
+	now := time.Now()
+	user.EmailConfirmedAt = &now
+	user.IsNonDefaultPassword = true
+	require.NoError(t, ts.API.db.Update(user))
+
+	// Send both messages in this test without waiting for the resend interval.
+	frequency := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	t.Cleanup(func() { ts.Config.SMTP.MaxFrequency = frequency })
+	mailer := ts.Mailer.(*mockclient.MockMailer)
+	mailer.Reset()
+	t.Cleanup(mailer.Reset)
+	verify := func(kind, otp string) string {
+		var session AccessTokenResponse
+		requirePasswordFlowOK(t, ts.API, http.MethodPost, "/verify", "",
+			VerifyParams{Type: kind, Email: email, Token: otp}, &session)
+		require.NotEmpty(t, session.Token)
+		return session.Token
+	}
+
+	requirePasswordFlowOK(t, ts.API, http.MethodPost, "/magiclink", "", MagicLinkParams{Email: email}, nil)
+	require.Len(t, mailer.MagicLinkMailCalls, 1)
+	token := verify(mail.MagicLinkVerification, mailer.MagicLinkMailCalls[0].OTP)
+	requireChosenPasswordStatus(t, ts.API, token, true)
+
+	requirePasswordFlowOK(t, ts.API, http.MethodPost, "/recover", "", RecoverParams{Email: email}, nil)
+	require.Len(t, mailer.RecoveryMailCalls, 1)
+	requireChosenPasswordStatus(t, ts.API, token, true)
+	token = verify(mail.RecoveryVerification, mailer.RecoveryMailCalls[0].OTP)
+	requireChosenPasswordStatus(t, ts.API, token, false)
+	requirePasswordFlowOK(t, ts.API, http.MethodPost, "/user/change-password", token,
+		UserChangePasswordParams{Password: "chosen-after-recovery"}, nil)
+	requireChosenPasswordStatus(t, ts.API, token, true)
 }
 
 // A new address says nothing about the password: the user still knows it, it still signs them

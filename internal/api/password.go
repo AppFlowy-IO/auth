@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sirupsen/logrus"
 	"github.com/supabase/auth/internal/api/apierrors"
 )
 
-// BCrypt hashed passwords have a 72 character limit
+// BCrypt hashes accept at most 72 bytes.
 const MaxPasswordLength = 72
 
 // WeakPasswordError encodes an error that a password does not meet strength
@@ -41,7 +42,7 @@ func (a *API) checkPasswordStrength(ctx context.Context, password string) error 
 
 	var messages, reasons []string
 
-	if len(password) < config.Password.MinLength {
+	if utf8.RuneCountInString(password) < config.Password.MinLength {
 		reasons = append(reasons, "length")
 		messages = append(messages, fmt.Sprintf("Password should be at least %d characters.", config.Password.MinLength))
 	}
