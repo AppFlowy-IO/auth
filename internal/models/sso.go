@@ -138,7 +138,18 @@ func (p SAMLProvider) TableName() string {
 }
 
 func (p SAMLProvider) EntityDescriptor() (*saml.EntityDescriptor, error) {
-	return samlsp.ParseMetadata([]byte(p.MetadataXML))
+	descriptor, err := samlsp.ParseMetadata([]byte(p.MetadataXML))
+	if err != nil && p.EntityID != "" {
+		// crewjam/saml v0.4.14 accepted metadata that lists several identity
+		// providers and used the first one; v0.6.3 refuses to guess. A provider
+		// saved from such metadata was saved with the entity ID of the identity
+		// provider it uses, so that one is picked out of the metadata.
+		byID, idErr := samlsp.ParseMetadataByEntityID([]byte(p.MetadataXML), p.EntityID)
+		if idErr == nil && len(byID.IDPSSODescriptors) > 0 {
+			return byID, nil
+		}
+	}
+	return descriptor, err
 }
 
 type SSODomain struct {

@@ -433,3 +433,53 @@ func (ts *SSOTestSuite) TestSamlAcsIdPInitiatedWithInResponseTo() {
 	require.NoError(ts.T(), ts.API.db.Q().All(&users))
 	require.Empty(ts.T(), users)
 }
+
+// crewjam/saml v0.4.14 saved a provider from metadata that lists several
+// identity providers by taking the first one; v0.6.3 refuses such metadata.
+// Providers stored that way keep working, and new ones are still refused.
+func (ts *SSOTestSuite) TestSamlAcsStoredMetadataWithSeveralIdentityProviders() {
+	idp := newSAMLTestIdentityProvider(ts.T())
+	sp := ts.setupSAMLIdentityProvider(idp)
+
+	other := newSAMLTestIdentityProvider(ts.T())
+	other.EntityID = "https://other-idp.example.com/saml/metadata"
+
+	// the provider's own entity is not the first one, so it has to be found
+	// by its entity ID
+	aggregate := `<md:EntitiesDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata">` +
+		other.MetadataXML() + idp.MetadataXML() + `</md:EntitiesDescriptor>`
+	require.NoError(ts.T(), ts.API.db.RawQuery(
+		"update saml_providers set metadata_xml = ? where sso_provider_id = ?",
+		aggregate, sp.ProviderID,
+	).Exec())
+
+	requestID, relayState := ts.startSAMLFlow(sp.ProviderID)
+	samlResponse := idp.Response(ts.T(), samlTestResponse{
+		Destination:     sp.AcsURL,
+		Audience:        sp.EntityID,
+		InResponseTo:    requestID,
+		Email:           "aggregate@example.com",
+		SignatureMethod: dsig.RSASHA256SignatureMethod,
+	})
+	ts.requireSAMLSignIn(ts.postSAMLResponse(samlResponse, relayState), "aggregate@example.com")
+
+	// Saving such metadata is still refused: which identity provider it
+	// means would be a guess.
+	third := newSAMLTestIdentityProvider(ts.T())
+	third.EntityID = "https://third-idp.example.com/saml/metadata"
+	body, err := json.Marshal(map[string]interface{}{
+		"type": "saml",
+		"metadata_xml": `<md:EntitiesDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata">` +
+			other.MetadataXML() + third.MetadataXML() + `</md:EntitiesDescriptor>`,
+	})
+	require.NoError(ts.T(), err)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/admin/sso/providers", bytes.NewBuffer(body))
+	req.Header.Set("Authorization", "Bearer "+ts.AdminJWT)
+	w := httptest.NewRecorder()
+	ts.API.handler.ServeHTTP(w, req)
+	require.NotEqual(ts.T(), http.StatusCreated, w.Code, w.Body.String())
+
+	providers := []models.SAMLProvider{}
+	require.NoError(ts.T(), ts.API.db.Q().All(&providers))
+	require.Len(ts.T(), providers, 1)
+}

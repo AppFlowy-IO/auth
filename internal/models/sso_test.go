@@ -3,6 +3,7 @@ package models
 import (
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gofrs/uuid"
@@ -471,5 +472,67 @@ func (ts *SSOTestSuite) TestFindSSOProviderByResourceID() {
 		got, err := FindSSOProviderByDomain(ts.db, "_test_invalid_")
 		require.Error(ts.T(), err)
 		require.Nil(ts.T(), got)
+	}
+}
+
+func TestSAMLProviderEntityDescriptor(t *testing.T) {
+	entity := func(entityID string, idp bool) string {
+		role := `<SPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">` +
+			`<AssertionConsumerService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="` + entityID + `/acs" index="0"/>` +
+			`</SPSSODescriptor>`
+		if idp {
+			role = `<IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">` +
+				`<SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="` + entityID + `/sso"/>` +
+				`</IDPSSODescriptor>`
+		}
+		return `<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="` + entityID + `">` + role + `</EntityDescriptor>`
+	}
+	aggregate := func(entities ...string) string {
+		return `<EntitiesDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata">` + strings.Join(entities, "") + `</EntitiesDescriptor>`
+	}
+
+	const (
+		first  = "https://first.example.com"
+		second = "https://second.example.com"
+		other  = "https://other.example.com"
+	)
+
+	examples := []struct {
+		name     string
+		entityID string
+		metadata string
+		// exp is the entity ID of the identity provider returned; empty
+		// means an error.
+		exp string
+	}{
+		{name: "single entity", entityID: first, metadata: entity(first, true), exp: first},
+		{name: "aggregate with one identity provider", entityID: second, metadata: aggregate(entity(first, false), entity(second, true)), exp: second},
+
+		// crewjam/saml v0.4.14 saved the first identity provider of such
+		// metadata; it is now picked by the entity ID it was saved with.
+		{name: "several identity providers, the first saved", entityID: first, metadata: aggregate(entity(first, true), entity(second, true)), exp: first},
+		{name: "several identity providers, another saved", entityID: second, metadata: aggregate(entity(first, true), entity(second, true)), exp: second},
+		{name: "several identity providers, none saved", entityID: other, metadata: aggregate(entity(first, true), entity(second, true))},
+		{name: "several identity providers, no entity ID", metadata: aggregate(entity(first, true), entity(second, true))},
+		{name: "several identity providers, saved one is not one", entityID: other, metadata: aggregate(entity(other, false), entity(first, true), entity(second, true))},
+		{name: "invalid metadata", entityID: first, metadata: entity(first, true) + "<"},
+	}
+
+	for _, example := range examples {
+		t.Run(example.name, func(t *testing.T) {
+			provider := SAMLProvider{EntityID: example.entityID, MetadataXML: example.metadata}
+
+			descriptor, err := provider.EntityDescriptor()
+			if example.exp == "" {
+				require.Error(t, err)
+				require.Nil(t, descriptor)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, example.exp, descriptor.EntityID)
+			require.Len(t, descriptor.IDPSSODescriptors, 1)
+			require.Equal(t, example.exp+"/sso", descriptor.IDPSSODescriptors[0].SingleSignOnServices[0].Location)
+		})
 	}
 }
