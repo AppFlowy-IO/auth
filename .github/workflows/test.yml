@@ -38,7 +38,10 @@ jobs:
         run: |
           set -x
 
-          if [ ! -z $(gofmt -l .) ]
+          # Keep the list in a quoted variable: unquoted, two or more file names
+          # made the test itself fail ("too many arguments") and the step pass.
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]
           then
             echo 'Make sure to run "gofmt -s -w ." before commit!' && exit 1
           fi
