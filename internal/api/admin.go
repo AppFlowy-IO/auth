@@ -211,6 +211,9 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 			if terr := user.UpdatePassword(tx, nil); terr != nil {
 				return terr
 			}
+			if terr := user.SetIsNonDefaultPassword(tx, false); terr != nil {
+				return terr
+			}
 		}
 
 		var identities []models.Identity

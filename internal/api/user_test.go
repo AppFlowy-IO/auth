@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -612,6 +613,16 @@ func (ts *UserTestSuite) TestUserUpdatePasswordReauthentication() {
 }
 
 func (ts *UserTestSuite) TestUserUpdatePasswordLogoutOtherSessions() {
+	ts.checkPasswordChangeSessions(http.MethodPut, "/user")
+}
+
+func (ts *UserTestSuite) TestUserChangePasswordLogoutOtherSessions() {
+	ts.checkPasswordChangeSessions(http.MethodPost, "/user/change-password")
+}
+
+func (ts *UserTestSuite) checkPasswordChangeSessions(method, path string) {
+	security := ts.Config.Security
+	ts.T().Cleanup(func() { ts.Config.Security = security })
 	ts.Config.Security.UpdatePasswordRequireReauthentication = false
 	ts.Config.Security.UpdatePasswordRequireCurrentPassword = false
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
@@ -646,18 +657,21 @@ func (ts *UserTestSuite) TestUserUpdatePasswordLogoutOtherSessions() {
 	req = httptest.NewRequest(http.MethodPost, "http://localhost/token?grant_type=password", &buffer)
 	req.Header.Set("Content-Type", "application/json")
 
+	w = httptest.NewRecorder()
 	ts.API.handler.ServeHTTP(w, req)
 	require.Equal(ts.T(), http.StatusOK, w.Code)
 
 	session2 := AccessTokenResponse{}
 	require.NoError(ts.T(), json.NewDecoder(w.Body).Decode(&session2))
+	require.NotEmpty(ts.T(), session2.RefreshToken)
+	require.NotEqual(ts.T(), session1.RefreshToken, session2.RefreshToken)
 
 	// Update user's password using first session
 	require.NoError(ts.T(), json.NewEncoder(&buffer).Encode(map[string]interface{}{
 		"password": "newpass",
 	}))
 
-	req = httptest.NewRequest(http.MethodPut, "http://localhost/user", &buffer)
+	req = httptest.NewRequest(method, path, &buffer)
 	req.Header.Set("Content-Type", "application/json")
 
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", session1.Token))
@@ -686,7 +700,7 @@ func (ts *UserTestSuite) TestUserUpdatePasswordLogoutOtherSessions() {
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	ts.API.handler.ServeHTTP(w, req)
-	require.NotEqual(ts.T(), http.StatusOK, w.Code)
+	require.Equal(ts.T(), http.StatusBadRequest, w.Code, w.Body.String())
 }
 
 func (ts *UserTestSuite) TestUserUpdatePasswordSendsNotificationEmail() {
@@ -949,8 +963,22 @@ func (ts *UserTestSuite) TestUserChangePasswordAsksForAChosenPasswordNextTime() 
 	require.False(ts.T(), u.IsNonDefaultPassword, "the suite's password was not chosen through the API")
 	token := ts.generateAccessTokenAndSession(u)
 
+	assertAuthInfo := func(chosen bool) {
+		ts.T().Helper()
+		req := httptest.NewRequest(http.MethodGet, "/user/auth-info", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		require.Equal(ts.T(), http.StatusOK, w.Code, w.Body.String())
+		var info map[string]interface{}
+		require.NoError(ts.T(), json.Unmarshal(w.Body.Bytes(), &info))
+		require.Equal(ts.T(), true, info["has_password"])
+		require.Equal(ts.T(), chosen, info["is_non_default_password"])
+	}
+	assertAuthInfo(false)
 	w := ts.changePassword(token, map[string]interface{}{"password": "first-choice-123"})
 	require.Equal(ts.T(), http.StatusOK, w.Code, w.Body.String())
+	assertAuthInfo(true)
 
 	// Changing a password keeps the session that changed it, so the same token goes on.
 	w = ts.changePassword(token, map[string]interface{}{"password": "second-choice-123"})
@@ -1006,37 +1034,44 @@ func (ts *UserTestSuite) TestUserUpdatePasswordIsAChosenPassword() {
 }
 
 func (ts *UserTestSuite) TestUserChangePasswordWeakPassword() {
-	// The suite shares one configuration. A limit left behind refuses the short passwords
-	// that the tests after this one set.
-	minLength := ts.Config.Password.MinLength
+	t := ts.T()
+	policy := ts.Config.Password
+	t.Cleanup(func() { ts.Config.Password = policy })
 	ts.Config.Password.MinLength = 10
-	defer func() { ts.Config.Password.MinLength = minLength }()
+	ts.Config.Password.RequiredCharacters = conf.PasswordRequiredCharacters{"[0-9]", "[A-Z]"}
 
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
-	require.NoError(ts.T(), err)
-
+	require.NoError(t, err)
 	u.IsNonDefaultPassword = true
-	require.NoError(ts.T(), ts.API.db.Update(u))
-
+	require.NoError(t, ts.API.db.Update(u))
 	token := ts.generateAccessTokenAndSession(u)
 
-	var buffer bytes.Buffer
-	require.NoError(ts.T(), json.NewEncoder(&buffer).Encode(map[string]interface{}{
+	for _, tc := range []struct{ name, version, codeField string }{
+		{"legacy", "", "error_code"},
+		{"versioned", "2024-01-01", "code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/user/change-password", strings.NewReader(`{"current_password":"password","password":"weak"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set(APIVersionHeaderName, tc.version)
+			w := httptest.NewRecorder()
+			ts.API.handler.ServeHTTP(w, req)
+			require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.JSONEq(t, `"weak_password"`, string(body[tc.codeField]))
+			require.JSONEq(t, `{"reasons":["length","characters"],"min_length":10,"required_characters":["[0-9]","[A-Z]"]}`, string(body["weak_password"]))
+		})
+	}
+
+	// The rejection leaves the account able to use its original password.
+	w := ts.changePassword(token, map[string]interface{}{
 		"current_password": "password",
-		"password":         "weak", // Too short
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "http://localhost/user/change-password", &buffer)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
-
-	w := httptest.NewRecorder()
-	ts.API.handler.ServeHTTP(w, req)
-	require.Equal(ts.T(), http.StatusUnprocessableEntity, w.Code)
-
-	var response map[string]interface{}
-	require.NoError(ts.T(), json.NewDecoder(w.Body).Decode(&response))
-	require.NotNil(ts.T(), response["weak_password"])
+		"password":         "AcceptedPassword123",
+	})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
 func (ts *UserTestSuite) TestUserAuthInfoGet() {

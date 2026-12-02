@@ -52,7 +52,30 @@ func (f *exchangeFixture) registerClient(t *testing.T) {
 	require.NoError(t, models.CreateOAuthServerClient(f.legacy.db, client))
 }
 
+func newExchangeSigningKey(t *testing.T, kid string) (jwk.Key, *ecdsa.PublicKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	signing, err := jwk.FromRaw(key)
+	require.NoError(t, err)
+	require.NoError(t, signing.Set("kid", kid))
+	require.NoError(t, signing.Set("alg", "ES256"))
+	require.NoError(t, signing.Set("key_ops", jwk.KeyOperationList{jwk.KeyOpSign}))
+	return signing, &key.PublicKey
+}
+
 func newExchangeFixture(t *testing.T) *exchangeFixture {
+	t.Helper()
+	f := newUnlinkedExchangeFixture(t)
+	identity, err := models.NewIdentity(f.user, f.api.config.TokenExchange.Provider, map[string]interface{}{
+		"sub": "pairwise-login-subject", "iss": f.api.exchange.entra.Issuer(), "custom_claims": map[string]interface{}{"tid": f.tenant, "oid": f.oid},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.api.db.Create(identity))
+	return f
+}
+
+func newUnlinkedExchangeFixture(t *testing.T) *exchangeFixture {
 	t.Helper()
 	legacy, cfg, err := setupAPIForTest()
 	require.NoError(t, err)
@@ -69,14 +92,8 @@ func newExchangeFixture(t *testing.T) *exchangeFixture {
 	f.login, err = models.GrantAuthenticatedUser(legacy.db, f.user, models.GrantParams{})
 	require.NoError(t, err)
 	f.registerClient(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	f.public = &key.PublicKey
-	signing, err := jwk.FromRaw(key)
-	require.NoError(t, err)
-	require.NoError(t, signing.Set("kid", "data-key"))
-	require.NoError(t, signing.Set("alg", "ES256"))
-	require.NoError(t, signing.Set("key_ops", jwk.KeyOperationList{jwk.KeyOpSign}))
+	signing, public := newExchangeSigningKey(t, "data-key")
+	f.public = public
 	keys, err := json.Marshal([]jwk.Key{signing})
 	require.NoError(t, err)
 	cfg.TokenExchange = conf.TokenExchangeConfiguration{
@@ -88,10 +105,7 @@ func newExchangeFixture(t *testing.T) *exchangeFixture {
 	f.api = NewAPI(cfg, legacy.db)
 	f.entra, err = rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	pub, err := jwk.FromRaw(&f.entra.PublicKey)
-	require.NoError(t, err)
-	require.NoError(t, pub.Set("kid", "upstream-key"))
-	jwks, err := json.Marshal(JwksResponse{Keys: []jwk.Key{pub}})
+	jwks, err := json.Marshal(entraTestKeySet(t, "upstream-key", f.entra))
 	require.NoError(t, err)
 	f.api.exchange.entra = provider.NewEntraAccessTokens(f.tenant, &http.Client{Transport: exchangeTransport(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "https://login.microsoftonline.com/"+f.tenant+"/discovery/v2.0/keys", r.URL.String())
@@ -103,15 +117,15 @@ func newExchangeFixture(t *testing.T) *exchangeFixture {
 		Name: "Exchange fixture", ClientSecret: "fixture", Issuer: &issuer, Enabled: true,
 	}
 	require.NoError(t, models.CreateCustomOAuthProvider(legacy.db, connection))
-	identity, err := models.NewIdentity(f.user, connection.Identifier, map[string]interface{}{
-		"sub": "pairwise-login-subject", "iss": issuer, "custom_claims": map[string]interface{}{"tid": f.tenant, "oid": f.oid},
-	})
-	require.NoError(t, err)
-	require.NoError(t, legacy.db.Create(identity))
 	return f
 }
 
 func (f *exchangeFixture) subject(t *testing.T, changes jwt.MapClaims) string {
+	t.Helper()
+	return f.subjectWithKey(t, changes, "upstream-key", f.entra)
+}
+
+func (f *exchangeFixture) subjectWithKey(t *testing.T, changes jwt.MapClaims, kid string, key *rsa.PrivateKey) string {
 	t.Helper()
 	now := time.Now()
 	claims := jwt.MapClaims{
@@ -123,8 +137,8 @@ func (f *exchangeFixture) subject(t *testing.T, changes jwt.MapClaims) string {
 		claims[k] = v
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-	token.Header["kid"] = "upstream-key"
-	raw, err := token.SignedString(f.entra)
+	token.Header["kid"] = kid
+	raw, err := token.SignedString(key)
 	require.NoError(t, err)
 	return raw
 }
@@ -225,22 +239,28 @@ func TestTokenExchangeSession(t *testing.T) {
 	require.NotEqual(t, sid.String(), checked.Claims.(jwt.MapClaims)["session_id"])
 }
 
-func TestTokenExchangeMultipleBackends(t *testing.T) {
-	first := newExchangeFixture(t)
-	second := *first
+func (f *exchangeFixture) newBackend(t *testing.T, scope string) *exchangeFixture {
+	t.Helper()
+	second := *f
 	id := func() string { return uuid.Must(uuid.NewV4()).String() }
 	second.client, second.secret, second.caller, second.audience = id(), id(), id(), id()
 	second.registerClient(t)
 	second.api.config.TokenExchange.Clients[second.client] = conf.ExchangeClient{
-		EntraClientID: second.caller, Audience: second.audience, Scopes: []string{"reports.read"},
+		EntraClientID: second.caller, Audience: second.audience, Scopes: []string{scope},
 	}
+	return &second
+}
+
+func TestTokenExchangeMultipleBackends(t *testing.T) {
+	first := newExchangeFixture(t)
+	second := first.newBackend(t, "reports.read")
 	firstToken := first.subject(t, nil)
 	secondToken := second.subject(t, jwt.MapClaims{"scp": "reports.read"})
 	for _, tc := range []struct {
 		client       *exchangeFixture
 		own, foreign string
 	}{
-		{first, firstToken, secondToken}, {&second, secondToken, firstToken},
+		{first, firstToken, secondToken}, {second, secondToken, firstToken},
 	} {
 		w := tc.client.exchange(t, tc.client.api, tc.own, tc.client.secret, nil)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -254,6 +274,63 @@ func TestTokenExchangeMultipleBackends(t *testing.T) {
 		w = tc.client.exchange(t, tc.client.api, tc.foreign, tc.client.secret, nil)
 		require.Equal(t, http.StatusBadRequest, w.Code)
 		require.Contains(t, w.Body.String(), "invalid_grant")
+	}
+}
+
+func TestTokenExchangePerClientRateLimit(t *testing.T) {
+	first := newExchangeFixture(t)
+	second := first.newBackend(t, "data.read")
+	// A one-request burst and a five-minute refill keep the test independent of machine speed.
+	first.api.exchange.limiter = newLimiterPer5mOver1h(1).SetBurst(1)
+	firstToken := first.subject(t, nil)
+	w := first.exchange(t, first.api, firstToken, first.secret, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = first.exchange(t, first.api, firstToken, first.secret, nil)
+	require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+
+	w = second.exchange(t, second.api, second.subject(t, nil), second.secret, nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestTokenExchangeSigningKeyRotation(t *testing.T) {
+	f := newExchangeFixture(t)
+	issue := func(api *API) string {
+		t.Helper()
+		w := f.exchange(t, api, f.subject(t, nil), f.secret, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var response exchangeResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		return response.AccessToken
+	}
+	before := issue(f.api)
+
+	// Restart with only the public half of the previous key and a new signing key.
+	cfg := *f.api.config
+	previous := cfg.TokenExchange.SigningKeys.JwtKeysDecoder["data-key"].PublicKey
+	active, _ := newExchangeSigningKey(t, "rotated-key")
+	keys, err := json.Marshal([]jwk.Key{previous, active})
+	require.NoError(t, err)
+	require.NoError(t, cfg.TokenExchange.SigningKeys.Decode(string(keys)))
+	require.NoError(t, cfg.Validate())
+	restarted := NewAPI(&cfg, f.api.db)
+	restarted.exchange.entra = f.api.exchange.entra
+	after := issue(restarted)
+
+	w := httptest.NewRecorder()
+	restarted.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/token-exchange-jwks.json", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	published, err := jwk.Parse(w.Body.Bytes())
+	require.NoError(t, err)
+	require.Equal(t, 2, published.Len())
+	for _, tc := range []struct{ kid, token string }{{"data-key", before}, {"rotated-key", after}} {
+		key, ok := published.LookupKeyID(tc.kid)
+		require.True(t, ok, "missing public key %s", tc.kid)
+		var public ecdsa.PublicKey
+		require.NoError(t, key.Raw(&public))
+		verified, err := jwt.Parse(tc.token, func(*jwt.Token) (interface{}, error) { return &public, nil },
+			jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience(f.audience), jwt.WithIssuer(cfg.API.ExternalURL))
+		require.NoError(t, err)
+		require.Equal(t, tc.kid, verified.Header["kid"])
 	}
 }
 
@@ -279,6 +356,9 @@ func TestTokenExchangeScopeAndLifetime(t *testing.T) {
 	_, all := redeem(both, nil)
 	require.Equal(t, "data.read data.write", all["scope"])
 	require.NotEqual(t, first["session_id"], all["session_id"])
+	_, reordered := redeem(both, url.Values{"scope": {"data.write data.read data.write"}})
+	require.Equal(t, all["scope"], reordered["scope"])
+	require.Equal(t, all["session_id"], reordered["session_id"])
 
 	// Reusing a live session must not extend a new token beyond its own evidence.
 	both["exp"] = now.Add(30 * time.Second).Unix()
@@ -289,6 +369,56 @@ func TestTokenExchangeScopeAndLifetime(t *testing.T) {
 	f.api.config.Sessions.Timebox = &limit
 	response, _ = redeem(both, read)
 	require.LessOrEqual(t, response.ExpiresIn, int64(10))
+}
+
+func TestTokenExchangeNaturalSessionExpiry(t *testing.T) {
+	f := newExchangeFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	f.api.overrideTime = func() time.Time { return now }
+	timebox := time.Minute
+	f.api.config.Sessions.Timebox = &timebox
+
+	redeem := func(sourceExpiry time.Time) (uuid.UUID, time.Time) {
+		t.Helper()
+		raw := f.subject(t, jwt.MapClaims{"iat": now.Unix(), "nbf": now.Unix(), "exp": sourceExpiry.Unix()})
+		w := f.exchange(t, f.api, raw, f.secret, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var response exchangeResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		token, err := jwt.Parse(response.AccessToken, func(*jwt.Token) (interface{}, error) { return f.public, nil },
+			jwt.WithTimeFunc(f.api.Now), jwt.WithAudience(f.audience))
+		require.NoError(t, err)
+		claims := token.Claims.(jwt.MapClaims)
+		id, err := uuid.FromString(claims["session_id"].(string))
+		require.NoError(t, err)
+		expires, err := claims.GetExpirationTime()
+		require.NoError(t, err)
+		require.NotNil(t, expires)
+		return id, expires.Time
+	}
+
+	firstExpiry := now.Add(30 * time.Second)
+	firstID, expires := redeem(firstExpiry)
+	require.True(t, expires.Equal(firstExpiry))
+	firstSession, err := models.FindSessionByID(f.api.db, firstID, false)
+	require.NoError(t, err)
+	deadline := firstSession.CreatedAt.Add(timebox)
+
+	now = firstExpiry.Add(-time.Second)
+	renewedID, expires := redeem(now.Add(time.Hour))
+	require.Equal(t, firstID, renewedID)
+	require.Equal(t, deadline.Unix(), expires.Unix())
+	renewedSession, err := models.FindSessionByID(f.api.db, firstID, false)
+	require.NoError(t, err)
+	require.NotNil(t, renewedSession.NotAfter)
+	require.True(t, deadline.Equal(*renewedSession.NotAfter))
+
+	now = deadline
+	nextID, expires := redeem(now.Add(time.Hour))
+	require.NotEqual(t, firstID, nextID)
+	require.True(t, expires.After(deadline))
+	_, err = models.FindSessionByID(f.api.db, firstID, false)
+	require.True(t, models.IsNotFoundError(err))
 }
 
 func TestTokenExchangeBoundaries(t *testing.T) {
