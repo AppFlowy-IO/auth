@@ -434,6 +434,36 @@ func (ts *SSOTestSuite) TestSamlAcsIdPInitiatedWithInResponseTo() {
 	require.Empty(ts.T(), users)
 }
 
+// GOTRUE_SAML_ALLOW_IDP_INITIATED_IN_RESPONSE_TO accepts the unsolicited
+// response above, as crewjam/saml v0.4.14 did. A response to a sign-in started
+// here must still answer the request of that sign-in.
+func (ts *SSOTestSuite) TestSamlAcsIdPInitiatedWithInResponseToAllowed() {
+	ts.Config.SAML.AllowIDPInitiatedInResponseTo = true
+	defer func() { ts.Config.SAML.AllowIDPInitiatedInResponseTo = false }()
+
+	idp := newSAMLTestIdentityProvider(ts.T())
+	sp := ts.setupSAMLIdentityProvider(idp)
+
+	_, relayState := ts.startSAMLFlow(sp.ProviderID)
+	wrongRequest := idp.Response(ts.T(), samlTestResponse{
+		Destination:     sp.AcsURL,
+		Audience:        sp.EntityID,
+		InResponseTo:    "id-of-another-request",
+		Email:           "sp-initiated@example.com",
+		SignatureMethod: dsig.RSASHA256SignatureMethod,
+	})
+	ts.requireSAMLRejection(ts.postSAMLResponse(wrongRequest, relayState), apierrors.ErrorCodeValidationFailed)
+
+	samlResponse := idp.Response(ts.T(), samlTestResponse{
+		Destination:     sp.AcsURL,
+		Audience:        sp.EntityID,
+		InResponseTo:    "id-set-by-the-identity-provider",
+		Email:           "idp-initiated@example.com",
+		SignatureMethod: dsig.RSASHA256SignatureMethod,
+	})
+	ts.requireSAMLSignIn(ts.postSAMLResponse(samlResponse, ""), "idp-initiated@example.com")
+}
+
 // crewjam/saml v0.4.14 saved a provider from metadata that lists several
 // identity providers by taking the first one; v0.6.3 refuses such metadata.
 // Providers stored that way keep working, and new ones are still refused.

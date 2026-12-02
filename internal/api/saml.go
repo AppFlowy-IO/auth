@@ -58,6 +58,15 @@ func (a *API) getSAMLServiceProvider(identityProvider *saml.EntityDescriptor, id
 	// providers receive without anyone noticing.
 	provider.SignatureMethod = dsig.RSASHA256SignatureMethod
 
+	if idpInitiated && a.config.SAML.AllowIDPInitiatedInResponseTo {
+		// crewjam/saml v0.4.14 ignored InResponseTo on responses to sign-ins
+		// started at the identity provider; v0.6.3 refuses such a response
+		// when it carries one, unless this hook accepts it. No request of
+		// this server is pending for these responses, so there is nothing to
+		// match it against.
+		provider.ValidateRequestID = func(saml.Response, []string) error { return nil }
+	}
+
 	return &provider
 }
 
