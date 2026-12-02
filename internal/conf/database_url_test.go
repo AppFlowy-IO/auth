@@ -99,16 +99,16 @@ func TestTranslateLegacyDatabaseURLOptions(t *testing.T) {
 
 		// prefer_simple_protocol
 		{
-			name: "simple protocol",
+			name: "simple protocol becomes cache_describe, which also avoids named statements",
 			from: base + "?search_path=auth&prefer_simple_protocol=true",
-			exp:  base + "?search_path=auth&default_query_exec_mode=simple_protocol",
-			warn: []string{"prefer_simple_protocol", "default_query_exec_mode=simple_protocol"},
+			exp:  base + "?search_path=auth&default_query_exec_mode=cache_describe",
+			warn: []string{"prefer_simple_protocol", "default_query_exec_mode=cache_describe"},
 		},
 		{
 			name: "simple protocol spelled as 1",
 			from: base + "?prefer_simple_protocol=1",
-			exp:  base + "?default_query_exec_mode=simple_protocol",
-			warn: []string{"prefer_simple_protocol", "default_query_exec_mode=simple_protocol"},
+			exp:  base + "?default_query_exec_mode=cache_describe",
+			warn: []string{"prefer_simple_protocol", "default_query_exec_mode=cache_describe"},
 		},
 		{
 			name: "simple protocol off is the default",
@@ -119,10 +119,10 @@ func TestTranslateLegacyDatabaseURLOptions(t *testing.T) {
 
 		// both legacy options
 		{
-			name: "simple protocol wins over the statement cache mode",
-			from: base + "?statement_cache_mode=describe&prefer_simple_protocol=true",
-			exp:  base + "?default_query_exec_mode=simple_protocol",
-			warn: []string{"statement_cache_mode and prefer_simple_protocol", "default_query_exec_mode=simple_protocol"},
+			name: "simple protocol with the prepare cache mode still avoids named statements",
+			from: base + "?statement_cache_mode=prepare&prefer_simple_protocol=true",
+			exp:  base + "?default_query_exec_mode=cache_describe",
+			warn: []string{"statement_cache_mode and prefer_simple_protocol", "default_query_exec_mode=cache_describe"},
 		},
 		{
 			name: "describe with simple protocol off",

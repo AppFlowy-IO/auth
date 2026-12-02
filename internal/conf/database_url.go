@@ -23,7 +23,7 @@ const (
 //
 //	statement_cache_mode=describe  -> default_query_exec_mode=cache_describe
 //	statement_cache_mode=prepare   -> removed (the v5 default)
-//	prefer_simple_protocol=true    -> default_query_exec_mode=simple_protocol
+//	prefer_simple_protocol=true    -> default_query_exec_mode=cache_describe
 //	prefer_simple_protocol=false   -> removed (the v5 default)
 //
 // An explicit default_query_exec_mode always wins, and the legacy options are
@@ -99,8 +99,13 @@ func translateLegacyDatabaseURLOptions(rawURL string) (translated, warning strin
 				legacyPreferSimpleProtocolOption, queryExecModeOption)
 		}
 		if simple {
-			// As in pgx v4, the simple protocol bypasses the statement cache.
-			mode = "simple_protocol"
+			// Not simple_protocol: in pgx v5 that mode sends a []byte argument as
+			// bytea, and the JSON columns of WebAuthn challenges, WebAuthn
+			// credentials and custom OAuth providers are written from []byte, so
+			// those inserts fail. The option was set to keep named prepared
+			// statements off a transaction pooler; cache_describe does that and
+			// keeps every query working.
+			mode = "cache_describe"
 		}
 	}
 
