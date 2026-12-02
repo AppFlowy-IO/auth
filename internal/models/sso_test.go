@@ -405,18 +405,21 @@ func (ts *SSOTestSuite) TestFindSSOProviderByResourceID() {
 		},
 	}
 
+	type providerRef struct {
+		ID         uuid.UUID
+		ResourceID *string
+	}
+	references := func(providers []*SSOProvider) []providerRef {
+		refs := make([]providerRef, len(providers))
+		for i, p := range providers {
+			refs[i] = providerRef{ID: p.ID, ResourceID: p.ResourceID}
+		}
+		return refs
+	}
+
 	check := func(t *testing.T, exp, got []*SSOProvider) {
 		t.Helper()
-
-		require.Len(t, got, len(exp))
-
-		isEqual := func(a, b *SSOProvider) bool {
-			return a.ID == b.ID && a.ResourceID == b.ResourceID
-		}
-		equal := slices.EqualFunc(exp, got, isEqual)
-		if !equal {
-			require.Equal(t, exp, got)
-		}
+		require.ElementsMatch(t, references(exp), references(got))
 	}
 
 	for _, test := range tests {

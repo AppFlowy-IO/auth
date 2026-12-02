@@ -1,4 +1,4 @@
-.PHONY: all build deps image migrate test vet sec vulncheck format unused release
+.PHONY: all build deps image migrate test docker-test lint vet sec vulncheck format unused release release-test
 .PHONY: check-gosec check-govulncheck check-oapi-codegen check-staticcheck
 CHECK_FILES ?= ./...
 
@@ -59,12 +59,13 @@ deps: ## Install dependencies.
 	@go mod download
 	@go mod verify
 
-release-test: \
+release-test: lint test
+
+lint: \
 	vet \
 	static \
 	sec \
-	vulncheck \
-	test
+	vulncheck
 
 release: $(RELEASE_ARCHIVES)
 
@@ -142,11 +143,8 @@ down: ## Shutdown the development containers
 	# Start postgres first and apply migrations
 	${DOCKER_COMPOSE} -f $(DEV_DOCKER_COMPOSE) down
 
-docker-test: ## Run the tests using the development containers
-	${DOCKER_COMPOSE} -f $(DEV_DOCKER_COMPOSE) up -d postgres
-	${DOCKER_COMPOSE} -f $(DEV_DOCKER_COMPOSE) run auth sh -c "make migrate_test"
-	${DOCKER_COMPOSE} -f $(DEV_DOCKER_COMPOSE) run auth sh -c "make test"
-	${DOCKER_COMPOSE} -f $(DEV_DOCKER_COMPOSE) down -v
+docker-test: ## Run the full Go suite with a disposable PostgreSQL database.
+	./test-appflowy2.sh
 
 docker-build: ## Force a full rebuild of the development containers
 	${DOCKER_COMPOSE} -f $(DEV_DOCKER_COMPOSE) build --no-cache

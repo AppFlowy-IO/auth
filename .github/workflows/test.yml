@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - master
+      - appflowy4
     tags: ["*"]
 
 permissions:
@@ -27,6 +28,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      selfhost:
+        image: postgres:15
+        env:
+          POSTGRES_USER: appflowy_owner
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: postgres
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U appflowy_owner -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -36,16 +50,21 @@ jobs:
           go-version-file: go.mod
       - name: Check gofmt
         run: |
-          set -x
-
-          if [ ! -z $(gofmt -l .) ]
-          then
-            echo 'Make sure to run "gofmt -s -w ." before commit!' && exit 1
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            echo "$unformatted"
+            exit 1
           fi
       - name: Init Database
-        run: psql -f hack/init_postgres.sql postgresql://postgres:root@localhost:5432/postgres
+        run: psql -v ON_ERROR_STOP=1 -f hack/init_postgres.sql postgresql://postgres:root@localhost:5432/postgres
       - name: Run migrations
         run: make migrate_dev
+      - name: Run upstream and AppFlowy Go tests with the race detector
+        run: make test
+      - name: Test self-hosted migrations
+        env:
+          DATABASE_URL: postgresql://appflowy_owner:root@127.0.0.1:${{ job.services.selfhost.ports['5432'] }}/postgres
+        run: bash hack/test-selfhost-migrations.sh
       - name: Install lint tools that build with this Go version
         run: |
           set -x
@@ -53,12 +72,8 @@ jobs:
           go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-      - name: Run linters and tests
-        run: |
-          set -x
-
-          MAKE_JOBS="$(nproc 2>/dev/null || echo 4)"
-          make -j"$MAKE_JOBS" release-test
+      - name: Run linters
+        run: make -j"$(nproc)" lint
 
       - name: Cleanup coverage
         run: |

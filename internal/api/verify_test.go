@@ -103,6 +103,7 @@ func (ts *VerifyTestSuite) TestVerifyPasswordRecovery() {
 		ts.Run(c.desc, func() {
 			// Reset user
 			u.EmailConfirmedAt = nil
+			u.IsNonDefaultPassword = true
 			require.NoError(ts.T(), ts.API.db.Update(u))
 			require.NoError(ts.T(), models.ClearAllOneTimeTokensForUser(ts.API.db, u.ID))
 
@@ -124,6 +125,7 @@ func (ts *VerifyTestSuite) TestVerifyPasswordRecovery() {
 
 			assert.WithinDuration(ts.T(), time.Now(), *u.RecoverySentAt, 1*time.Second)
 			assert.False(ts.T(), u.IsConfirmed())
+			require.True(ts.T(), u.IsNonDefaultPassword)
 
 			recoveryToken := u.RecoveryToken
 
@@ -137,6 +139,7 @@ func (ts *VerifyTestSuite) TestVerifyPasswordRecovery() {
 			u, err = models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
 			require.NoError(ts.T(), err)
 			assert.True(ts.T(), u.IsConfirmed())
+			require.False(ts.T(), u.IsNonDefaultPassword, "verified recovery allows choosing a replacement password")
 
 			if c.isPKCE {
 				rURL, _ := w.Result().Location()

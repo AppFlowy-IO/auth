@@ -52,6 +52,18 @@ func (f *exchangeFixture) registerClient(t *testing.T) {
 	require.NoError(t, models.CreateOAuthServerClient(f.legacy.db, client))
 }
 
+func newExchangeSigningKey(t *testing.T, kid string) (jwk.Key, *ecdsa.PublicKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	signing, err := jwk.FromRaw(key)
+	require.NoError(t, err)
+	require.NoError(t, signing.Set("kid", kid))
+	require.NoError(t, signing.Set("alg", "ES256"))
+	require.NoError(t, signing.Set("key_ops", jwk.KeyOperationList{jwk.KeyOpSign}))
+	return signing, &key.PublicKey
+}
+
 func newExchangeFixture(t *testing.T) *exchangeFixture {
 	t.Helper()
 	legacy, cfg, err := setupAPIForTest()
@@ -69,14 +81,8 @@ func newExchangeFixture(t *testing.T) *exchangeFixture {
 	f.login, err = models.GrantAuthenticatedUser(legacy.db, f.user, models.GrantParams{})
 	require.NoError(t, err)
 	f.registerClient(t)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	f.public = &key.PublicKey
-	signing, err := jwk.FromRaw(key)
-	require.NoError(t, err)
-	require.NoError(t, signing.Set("kid", "data-key"))
-	require.NoError(t, signing.Set("alg", "ES256"))
-	require.NoError(t, signing.Set("key_ops", jwk.KeyOperationList{jwk.KeyOpSign}))
+	signing, public := newExchangeSigningKey(t, "data-key")
+	f.public = public
 	keys, err := json.Marshal([]jwk.Key{signing})
 	require.NoError(t, err)
 	cfg.TokenExchange = conf.TokenExchangeConfiguration{
@@ -257,6 +263,48 @@ func TestTokenExchangeMultipleBackends(t *testing.T) {
 	}
 }
 
+func TestTokenExchangeSigningKeyRotation(t *testing.T) {
+	f := newExchangeFixture(t)
+	issue := func(api *API) string {
+		t.Helper()
+		w := f.exchange(t, api, f.subject(t, nil), f.secret, nil)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var response exchangeResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		return response.AccessToken
+	}
+	before := issue(f.api)
+
+	// Restart with only the public half of the previous key and a new signing key.
+	cfg := *f.api.config
+	previous := cfg.TokenExchange.SigningKeys.JwtKeysDecoder["data-key"].PublicKey
+	active, _ := newExchangeSigningKey(t, "rotated-key")
+	keys, err := json.Marshal([]jwk.Key{previous, active})
+	require.NoError(t, err)
+	require.NoError(t, cfg.TokenExchange.SigningKeys.Decode(string(keys)))
+	require.NoError(t, cfg.Validate())
+	restarted := NewAPI(&cfg, f.api.db)
+	restarted.exchange.entra = f.api.exchange.entra
+	after := issue(restarted)
+
+	w := httptest.NewRecorder()
+	restarted.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/token-exchange-jwks.json", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	published, err := jwk.Parse(w.Body.Bytes())
+	require.NoError(t, err)
+	require.Equal(t, 2, published.Len())
+	for _, tc := range []struct{ kid, token string }{{"data-key", before}, {"rotated-key", after}} {
+		key, ok := published.LookupKeyID(tc.kid)
+		require.True(t, ok, "missing public key %s", tc.kid)
+		var public ecdsa.PublicKey
+		require.NoError(t, key.Raw(&public))
+		verified, err := jwt.Parse(tc.token, func(*jwt.Token) (interface{}, error) { return &public, nil },
+			jwt.WithValidMethods([]string{"ES256"}), jwt.WithAudience(f.audience), jwt.WithIssuer(cfg.API.ExternalURL))
+		require.NoError(t, err)
+		require.Equal(t, tc.kid, verified.Header["kid"])
+	}
+}
+
 func TestTokenExchangeScopeAndLifetime(t *testing.T) {
 	f := newExchangeFixture(t)
 	now := time.Now().Truncate(time.Second)
@@ -279,6 +327,9 @@ func TestTokenExchangeScopeAndLifetime(t *testing.T) {
 	_, all := redeem(both, nil)
 	require.Equal(t, "data.read data.write", all["scope"])
 	require.NotEqual(t, first["session_id"], all["session_id"])
+	_, reordered := redeem(both, url.Values{"scope": {"data.write data.read data.write"}})
+	require.Equal(t, all["scope"], reordered["scope"])
+	require.Equal(t, all["session_id"], reordered["session_id"])
 
 	// Reusing a live session must not extend a new token beyond its own evidence.
 	both["exp"] = now.Add(30 * time.Second).Unix()
