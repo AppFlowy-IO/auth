@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - master
+      # The fork's working branch, which is what AppFlowy Cloud builds.
+      - appflowy4
     tags: ["*"]
 
 permissions:
