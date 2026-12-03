@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -342,4 +343,73 @@ func TestDBConfigurationValidateLegacyURLOptions(t *testing.T) {
 		require.Equal(t, url+"&prefer_simple_protocol=maybe", cfg.URL)
 		require.Empty(t, hook.AllEntries())
 	}
+}
+
+// setMinimalGlobalEnv sets the least environment LoadGlobal accepts, until the
+// test ends.
+func setMinimalGlobalEnv(t *testing.T, databaseURL string) {
+	t.Helper()
+	t.Setenv("GOTRUE_SITE_URL", "http://localhost:8080")
+	t.Setenv("API_EXTERNAL_URL", "http://localhost:9999")
+	t.Setenv("GOTRUE_JWT_SECRET", "secret")
+	t.Setenv("GOTRUE_DB_DRIVER", "postgres")
+	t.Setenv("GOTRUE_DB_DATABASE_URL", databaseURL)
+}
+
+// The server, the migrate command and the workers take the database URL from
+// the loaded configuration and never from the environment directly, so loading
+// is where the pgx v4 options have to be translated.
+func TestLoadGlobalTranslatesLegacyDatabaseURLOptions(t *testing.T) {
+	logger := logrus.StandardLogger()
+	hooks := logger.ReplaceHooks(make(logrus.LevelHooks))
+	defer logger.ReplaceHooks(hooks)
+	hook := logrustest.NewGlobal()
+
+	const url = "postgres://supabase_auth_admin:s3cr3t@db.internal:6543/postgres?search_path=auth"
+
+	// what a deployment behind a transaction pooler typically had
+	setMinimalGlobalEnv(t, url+"&prefer_simple_protocol=true&min_read_buffer_size=8192")
+
+	loaders := []struct {
+		name string
+		load func() (*GlobalConfiguration, error)
+	}{
+		{name: "LoadGlobal", load: func() (*GlobalConfiguration, error) { return LoadGlobal("") }},
+		{name: "LoadGlobalFromEnv", load: LoadGlobalFromEnv},
+	}
+	for _, loader := range loaders {
+		t.Run(loader.name, func(t *testing.T) {
+			hook.Reset()
+
+			config, err := loader.load()
+			require.NoError(t, err)
+			require.Equal(t, url+"&default_query_exec_mode=cache_describe", config.DB.URL)
+
+			var notices []string
+			for _, entry := range hook.AllEntries() {
+				if strings.Contains(entry.Message, "database URL") {
+					require.Equal(t, logrus.WarnLevel, entry.Level)
+					notices = append(notices, entry.Message)
+				}
+			}
+			require.Len(t, notices, 1)
+			require.Contains(t, notices[0], "prefer_simple_protocol")
+			require.Contains(t, notices[0], "min_read_buffer_size")
+			require.NotContains(t, notices[0], "s3cr3t")
+			require.NotContains(t, notices[0], "db.internal")
+		})
+	}
+
+	// A value the option never accepted stops the load, and the error does
+	// not repeat the URL.
+	t.Run("invalid value", func(t *testing.T) {
+		t.Setenv("GOTRUE_DB_DATABASE_URL", url+"&statement_cache_mode=none")
+
+		config, err := LoadGlobal("")
+		require.Error(t, err)
+		require.Nil(t, config)
+		require.Contains(t, err.Error(), "statement_cache_mode")
+		require.NotContains(t, err.Error(), "s3cr3t")
+		require.NotContains(t, err.Error(), "db.internal")
+	})
 }
