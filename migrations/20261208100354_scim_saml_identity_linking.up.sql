@@ -1,3 +1,7 @@
+-- Native GoTrue migrations run in a transaction. Bound DDL lock acquisition so
+-- a busy authentication table cannot queue this rollout behind live requests.
+set local lock_timeout = '500ms';
+
 -- Authentication owns this contract. A provisioning service can update the small
 -- binding tables in the same database transaction as its own membership changes;
 -- SAML never reads the provisioning service's schema or calls it over HTTP.
