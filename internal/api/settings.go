@@ -39,7 +39,8 @@ type Settings struct {
 	SmsProvider       string           `json:"sms_provider"`
 	SAMLEnabled       bool             `json:"saml_enabled"`
 	PasskeysEnabled   bool             `json:"passkeys_enabled"`
-	// Version 1 includes scoped SCIM linking, live provisioning checks during
+	// Version 2 binds provisioning to an immutable directory email and supports
+	// terminal resource retirement, plus scoped linking and live checks during
 	// SAML/PKCE/refresh, and the atomic auth-owned provisioning SQL contract.
 	SCIMSAMLLinkingVersion int `json:"scim_saml_linking_version"`
 }
@@ -82,6 +83,6 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 		SmsProvider:            config.Sms.Provider,
 		SAMLEnabled:            config.SAML.Enabled,
 		PasskeysEnabled:        config.Passkey.Enabled,
-		SCIMSAMLLinkingVersion: 1,
+		SCIMSAMLLinkingVersion: 2,
 	})
 }

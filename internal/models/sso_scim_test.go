@@ -62,7 +62,7 @@ func (f *scimSAMLFixture) createUser(email string, sso bool) *User {
 
 func (f *scimSAMLFixture) binding(eligible bool) {
 	f.t.Helper()
-	require.NoError(f.t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ?)", f.connectionID, f.resourceID, f.user.ID, eligible).Exec())
+	require.NoError(f.t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ?, ?)", f.connectionID, f.resourceID, f.user.ID, f.user.GetEmail(), eligible).Exec())
 }
 
 func (f *scimSAMLFixture) decide(email, subject string, attach bool) (AccountLinkingResult, error) {
@@ -135,7 +135,7 @@ func TestSCIMSAMLMultipleWorkspacesAndStickyTrust(t *testing.T) {
 	require.NoError(t, err)
 	secondConnection, secondResource := uuid.Must(uuid.NewV4()), uuid.Must(uuid.NewV4())
 	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_connection(?, ?, true)", secondConnection, f.sso.ID).Exec())
-	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, true)", secondConnection, secondResource, f.user.ID).Exec())
+	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ?, true)", secondConnection, secondResource, f.user.ID, f.user.GetEmail()).Exec())
 	f.binding(false)
 	result, err := f.decide("alice@example.test", "person", false)
 	require.NoError(t, err)
@@ -157,7 +157,7 @@ func TestSCIMSAMLConflictingAndProtectedAccountsFailClosed(t *testing.T) {
 		other := f.createUser("alice@example.test", true)
 		conn, res := uuid.Must(uuid.NewV4()), uuid.Must(uuid.NewV4())
 		require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_connection(?, ?, true)", conn, f.sso.ID).Exec())
-		require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, true)", conn, res, other.ID).Exec())
+		require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ?, true)", conn, res, other.ID, other.GetEmail()).Exec())
 		_, err := f.decide("alice@example.test", "person", false)
 		require.ErrorIs(t, err, ErrSAMLIdentityConflict)
 	})
@@ -185,15 +185,21 @@ func TestSCIMSAMLBindingBatchIsAtomicAndImmutable(t *testing.T) {
 	f := newSCIMSAMLFixture(t, true)
 	other := f.createUser("bob@example.test", false)
 	resource := uuid.Must(uuid.NewV4())
-	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_bindings(?, ARRAY[?::uuid,?::uuid], ARRAY[?::uuid,?::uuid], ARRAY[false,true])", f.connectionID, f.resourceID, resource, f.user.ID, other.ID).Exec())
+	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ' Alice@Example.Test ', true)", f.connectionID, f.resourceID, f.user.ID).Exec())
+	var proof string
+	require.NoError(t, f.db.RawQuery("SELECT provisioned_email FROM sso_scim_users WHERE connection_id=? AND resource_id=?", f.connectionID, f.resourceID).First(&proof))
+	require.Equal(t, "alice@example.test", proof)
+	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_bindings(?, ARRAY[?::uuid,?::uuid], ARRAY[?::uuid,?::uuid], ARRAY['alice@example.test','bob@example.test'], ARRAY[false,true])", f.connectionID, f.resourceID, resource, f.user.ID, other.ID).Exec())
 	var count int
 	require.NoError(t, f.db.RawQuery("SELECT count(*) FROM sso_scim_users WHERE connection_id=?", f.connectionID).First(&count))
 	require.Equal(t, 2, count)
 	queries := []string{
-		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "', ARRAY[]::uuid[], ARRAY['" + f.user.ID.String() + "'::uuid], ARRAY[]::boolean[])",
-		"SELECT appflowy_scim_set_user_binding('" + f.connectionID.String() + "','" + f.resourceID.String() + "','" + other.ID.String() + "',true)",
-		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "', ARRAY['" + resource.String() + "'::uuid,'" + resource.String() + "'::uuid], ARRAY['" + f.user.ID.String() + "'::uuid,'" + other.ID.String() + "'::uuid], ARRAY[true,true])",
-		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "', ARRAY[NULL]::uuid[], ARRAY['" + f.user.ID.String() + "'::uuid], ARRAY[true])",
+		"SELECT appflowy_scim_set_user_binding('" + f.connectionID.String() + "','" + f.resourceID.String() + "','" + f.user.ID.String() + "','   ',true)",
+		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "',ARRAY['" + f.resourceID.String() + "'::uuid],ARRAY['" + f.user.ID.String() + "'::uuid],ARRAY[NULL]::text[],ARRAY[true])",
+		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "', ARRAY[]::uuid[], ARRAY['" + f.user.ID.String() + "'::uuid], ARRAY[]::text[], ARRAY[]::boolean[])",
+		"SELECT appflowy_scim_set_user_binding('" + f.connectionID.String() + "','" + f.resourceID.String() + "','" + other.ID.String() + "','bob@example.test',true)",
+		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "', ARRAY['" + resource.String() + "'::uuid,'" + resource.String() + "'::uuid], ARRAY['" + f.user.ID.String() + "'::uuid,'" + other.ID.String() + "'::uuid], ARRAY['alice@example.test','bob@example.test'], ARRAY[true,true])",
+		"SELECT appflowy_scim_set_user_bindings('" + f.connectionID.String() + "', ARRAY[NULL]::uuid[], ARRAY['" + f.user.ID.String() + "'::uuid], ARRAY['alice@example.test'], ARRAY[true])",
 	}
 	for _, query := range queries {
 		require.Error(t, f.db.RawQuery(query).Exec())
@@ -202,11 +208,11 @@ func TestSCIMSAMLBindingBatchIsAtomicAndImmutable(t *testing.T) {
 	require.NoError(t, f.db.RawQuery("SELECT eligible FROM sso_scim_users WHERE connection_id=? AND user_id=?", f.connectionID, f.user.ID).First(&eligible))
 	require.False(t, eligible, "a rejected replacement must not change the prior binding")
 	missingUser, missingResource := uuid.Must(uuid.NewV4()), uuid.Must(uuid.NewV4())
-	require.Error(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, true)", f.connectionID, missingResource, missingUser).Exec())
-	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_bindings(?, ARRAY[?::uuid,?::uuid], ARRAY[?::uuid,?::uuid], ARRAY[false,false])", f.connectionID, resource, missingResource, other.ID, missingUser).Exec())
+	require.Error(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, 'missing@example.test', true)", f.connectionID, missingResource, missingUser).Exec())
+	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_bindings(?, ARRAY[?::uuid,?::uuid], ARRAY[?::uuid,?::uuid], ARRAY['bob@example.test','missing@example.test'], ARRAY[false,false])", f.connectionID, resource, missingResource, other.ID, missingUser).Exec())
 	require.NoError(t, f.db.RawQuery("SELECT eligible FROM sso_scim_users WHERE connection_id=? AND user_id=?", f.connectionID, other.ID).First(&eligible))
 	require.False(t, eligible, "a missing ineligible account must not roll back offboarding another user")
-	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_bindings(?, ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::boolean[])", f.connectionID).Exec())
+	require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_set_user_bindings(?, ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::text[], ARRAY[]::boolean[])", f.connectionID).Exec())
 }
 
 func TestSCIMSAMLCommittedDeactivationWinsPendingFirstLogin(t *testing.T) {
@@ -214,7 +220,7 @@ func TestSCIMSAMLCommittedDeactivationWinsPendingFirstLogin(t *testing.T) {
 	started, done := make(chan struct{}), make(chan error, 1)
 	err := f.db.Transaction(func(tx *storage.Connection) error {
 		// The provisioning writer owns the canonical-user fence first.
-		if err := tx.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, false)", f.connectionID, f.resourceID, f.user.ID).Exec(); err != nil {
+		if err := tx.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, 'alice@example.test', false)", f.connectionID, f.resourceID, f.user.ID).Exec(); err != nil {
 			return err
 		}
 		go func() { close(started); _, err := f.decide("alice@example.test", "person", true); done <- err }()
@@ -319,4 +325,93 @@ func TestSCIMSAMLRepairRefusesOrphanWithOtherCredentials(t *testing.T) {
 	var count int
 	require.NoError(t, f.db.RawQuery("SELECT count(*) FROM identities WHERE user_id=?", orphan.ID).First(&count))
 	require.Equal(t, 2, count)
+}
+
+// Directory identity is immutable even when Auth's independent email-change
+// workflow has completed before Cloud observes it.
+func TestSCIMSAMLEmailChangeCannotReuseProvisioningProof(t *testing.T) {
+	for _, attached := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing_identity_%t", attached), func(t *testing.T) {
+			f := newSCIMSAMLFixture(t, true)
+			if attached {
+				_, err := f.decide("alice@example.test", "person", true)
+				require.NoError(t, err)
+			}
+			require.NoError(t, f.db.RawQuery("UPDATE users SET email='changed@example.test' WHERE id=?", f.user.ID).Exec())
+			_, err := f.decide("changed@example.test", "person", false)
+			require.ErrorIs(t, err, ErrSAMLProvisioningRequired)
+			err = f.db.Transaction(func(tx *storage.Connection) error {
+				return LockSCIMSAMLUser(tx, f.config, f.sso.ID, f.user.ID, f.config.JWT.Aud)
+			})
+			require.ErrorIs(t, err, ErrSAMLProvisioningRequired)
+			// A new projection cannot silently replace the directory proof.
+			require.Error(t, f.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, 'changed@example.test', true)", f.connectionID, f.resourceID, f.user.ID).Exec())
+			require.NoError(t, f.db.RawQuery("UPDATE users SET email='ALICE@EXAMPLE.TEST' WHERE id=?", f.user.ID).Exec())
+			_, err = f.decide("alice@example.test", "person", true)
+			require.NoError(t, err, "normalization preserves the original directory identity")
+		})
+	}
+}
+
+func TestSCIMSAMLTerminalDeletionAllowsReprovisioningRetainedAccount(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("trusted_%t", trusted), func(t *testing.T) {
+			f := newSCIMSAMLFixture(t, trusted)
+			f.binding(true)
+			var sessionID uuid.UUID
+			if trusted {
+				_, err := f.decide("alice@example.test", "person", true)
+				require.NoError(t, err)
+				session, err := NewSession(f.user.ID, nil)
+				require.NoError(t, err)
+				require.NoError(t, f.db.Create(session))
+				sessionID = session.ID
+				require.NoError(t, f.db.RawQuery("INSERT INTO sso_scim_sessions(session_id,sso_provider_id) VALUES (?,?)", sessionID, f.sso.ID).Exec())
+			}
+			// Deleting the same resource repeatedly is harmless, and unrelated
+			// resource IDs cannot revoke the canonical account's actual proof.
+			require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_delete_user_binding(?, ?)", f.connectionID, uuid.Must(uuid.NewV4())).Exec())
+			var count int
+			require.NoError(t, f.db.RawQuery("SELECT count(*) FROM sso_scim_users WHERE connection_id=?", f.connectionID).First(&count))
+			require.Equal(t, 1, count)
+			for attempt := 0; attempt < 2; attempt++ {
+				require.NoError(t, f.db.RawQuery("SELECT appflowy_scim_delete_user_binding(?, ?)", f.connectionID, f.resourceID).Exec())
+			}
+			require.NoError(t, f.db.RawQuery("SELECT count(*) FROM sso_scim_users WHERE connection_id=?", f.connectionID).First(&count))
+			require.Zero(t, count)
+			if trusted {
+				_, err := f.decide("alice@example.test", "person", false)
+				require.ErrorIs(t, err, ErrSAMLProvisioningRequired)
+				var required bool
+				require.NoError(t, f.db.RawQuery("SELECT scim_required FROM sso_providers WHERE id=?", f.sso.ID).First(&required))
+				require.True(t, required, "terminal deletion must not restore JIT")
+				savedProvider, err := SAMLSessionProvider(f.db, sessionID, f.user.ID)
+				require.NoError(t, err)
+				require.Equal(t, f.sso.ID, *savedProvider, "terminal deletion must preserve session provenance")
+			}
+			f.resourceID = uuid.Must(uuid.NewV4())
+			f.binding(true)
+			if trusted {
+				result, err := f.decide("alice@example.test", "person", false)
+				require.NoError(t, err)
+				require.Equal(t, f.user.ID, result.User.ID)
+				require.Equal(t, AccountExists, result.Decision, "reprovisioning retains the signed subject and canonical account")
+			}
+			require.NoError(t, f.db.RawQuery("SELECT count(*) FROM users").First(&count))
+			require.Equal(t, 1, count)
+		})
+	}
+}
+
+func TestSCIMSAMLRepairRejectsAuthOnlyEmailChange(t *testing.T) {
+	f := newSCIMSAMLFixture(t, true)
+	require.NoError(t, f.db.RawQuery("UPDATE users SET email='changed@example.test' WHERE id=?", f.user.ID).Exec())
+	orphan := f.createUser("changed@example.test", true)
+	identity, err := NewIdentity(orphan, "sso:"+f.sso.ID.String(), map[string]interface{}{"sub": "person", "email": orphan.GetEmail()})
+	require.NoError(t, err)
+	require.NoError(t, f.db.Create(identity))
+	require.Error(t, f.db.RawQuery("SELECT appflowy_scim_repair_saml_identity(?, ?, ?)", f.sso.ID, f.user.ID, orphan.ID).Exec())
+	unchanged, err := FindIdentityByIdAndProvider(f.db, "person", identity.Provider)
+	require.NoError(t, err)
+	require.Equal(t, orphan.ID, unchanged.UserID)
 }

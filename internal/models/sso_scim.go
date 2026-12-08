@@ -68,8 +68,8 @@ func determineSCIMSAMLLinking(tx *storage.Connection, config *conf.GlobalConfigu
 			JOIN sso_scim_users b ON b.user_id = u.id
 			JOIN sso_scim_connections c ON c.connection_id = b.connection_id
 			WHERE u.instance_id = ? AND u.aud = ? AND lower(u.email) = ?
-			  AND c.sso_provider_id = ? AND c.enabled AND b.eligible
-			ORDER BY u.id LIMIT 2`, uuid.Nil, aud, email.Email, providerID).All(&candidates)
+			  AND c.sso_provider_id = ? AND c.enabled AND b.eligible AND b.provisioned_email = ?
+			ORDER BY u.id LIMIT 2`, uuid.Nil, aud, email.Email, providerID, email.Email).All(&candidates)
 		if err != nil {
 			return nil, err
 		}
@@ -145,7 +145,8 @@ func lockSCIMProvisionedUser(tx *storage.Connection, config *conf.GlobalConfigur
 	var eligible bool
 	err = tx.RawQuery(`SELECT EXISTS (SELECT 1 FROM sso_scim_users b
 		JOIN sso_scim_connections c ON c.connection_id = b.connection_id
-		WHERE b.user_id = ? AND b.eligible AND c.enabled AND c.sso_provider_id = ?)`, user.ID, providerID).First(&eligible)
+		WHERE b.user_id = ? AND b.eligible AND c.enabled AND c.sso_provider_id = ?
+		  AND b.provisioned_email = ?)`, user.ID, providerID, strings.ToLower(strings.TrimSpace(user.GetEmail()))).First(&eligible)
 	if err != nil {
 		return nil, err
 	}

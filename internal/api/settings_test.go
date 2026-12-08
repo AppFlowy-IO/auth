@@ -23,7 +23,7 @@ func TestSettings_DefaultProviders(t *testing.T) {
 	require.Equal(t, w.Code, http.StatusOK)
 	resp := Settings{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-	require.Equal(t, 1, resp.SCIMSAMLLinkingVersion,
+	require.Equal(t, 2, resp.SCIMSAMLLinkingVersion,
 		"deployment preflight must distinguish a capable binary from a database-only upgrade")
 
 	p := resp.ExternalProviders

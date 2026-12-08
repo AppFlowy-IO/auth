@@ -24,6 +24,8 @@ create table {{ index .Options "Namespace" }}.sso_scim_users (
     connection_id uuid not null,
     resource_id uuid not null,
     user_id uuid not null references {{ index .Options "Namespace" }}.users(id) on delete cascade,
+    -- Bind provisioning to the immutable directory address, not a later Auth-only email change.
+    provisioned_email text not null check (provisioned_email <> '' and provisioned_email = lower(btrim(provisioned_email))),
     eligible boolean not null default false,
     updated_at timestamptz not null default now(),
     primary key (connection_id, resource_id),
@@ -84,21 +86,25 @@ end;
 $$;
 
 create function {{ index .Options "Namespace" }}.appflowy_scim_set_user_bindings(
-    p_connection_id uuid, p_resource_ids uuid[], p_user_ids uuid[], p_eligible boolean[]
+    p_connection_id uuid, p_resource_ids uuid[], p_user_ids uuid[], p_provisioned_emails text[], p_eligible boolean[]
 ) returns void language plpgsql security invoker set search_path = pg_catalog as $$
 declare
     expected_count integer;
     affected_count integer;
 begin
     if p_connection_id is null or p_connection_id = '00000000-0000-0000-0000-000000000000'::uuid
-       or p_resource_ids is null or p_user_ids is null or p_eligible is null
+       or p_resource_ids is null or p_user_ids is null or p_provisioned_emails is null or p_eligible is null
        or coalesce(array_ndims(p_resource_ids), 1) <> 1
        or coalesce(array_ndims(p_user_ids), 1) <> 1
+       or coalesce(array_ndims(p_provisioned_emails), 1) <> 1
        or coalesce(array_ndims(p_eligible), 1) <> 1
        or cardinality(p_resource_ids) <> cardinality(p_user_ids)
+       or cardinality(p_user_ids) <> cardinality(p_provisioned_emails)
        or cardinality(p_user_ids) <> cardinality(p_eligible)
        or array_position(p_resource_ids, null) is not null
        or array_position(p_user_ids, null) is not null
+       or array_position(p_provisioned_emails, null) is not null
+       or exists (select 1 from unnest(p_provisioned_emails) as t(email) where btrim(email) = '')
        or array_position(p_eligible, null) is not null
        or '00000000-0000-0000-0000-000000000000'::uuid = any(p_resource_ids)
        or '00000000-0000-0000-0000-000000000000'::uuid = any(p_user_ids) then
@@ -123,10 +129,11 @@ begin
         raise exception using errcode = '23503', message = 'SCIM SAML authentication account does not exist';
     end if;
     if exists (
-        select 1 from unnest(p_resource_ids, p_user_ids) as incoming(resource_id, user_id)
+        select 1 from unnest(p_resource_ids, p_user_ids, p_provisioned_emails) as incoming(resource_id, user_id, provisioned_email)
         join {{ index .Options "Namespace" }}.sso_scim_users saved
           on saved.connection_id = p_connection_id and saved.resource_id = incoming.resource_id
         where saved.user_id <> incoming.user_id
+           or saved.provisioned_email <> lower(btrim(incoming.provisioned_email))
     ) then
         raise exception using errcode = '22023', message = 'SCIM SAML resource identity is immutable';
     end if;
@@ -135,13 +142,13 @@ begin
     -- locked: its FK-owned auth proof is already gone. Activation stays strict.
     expected_count := affected_count;
     insert into {{ index .Options "Namespace" }}.sso_scim_users as saved
-      (connection_id, resource_id, user_id, eligible)
-      select p_connection_id, incoming.resource_id, incoming.user_id, incoming.eligible
-        from unnest(p_resource_ids, p_user_ids, p_eligible) as incoming(resource_id, user_id, eligible)
+      (connection_id, resource_id, user_id, provisioned_email, eligible)
+      select p_connection_id, incoming.resource_id, incoming.user_id, lower(btrim(incoming.provisioned_email)), incoming.eligible
+        from unnest(p_resource_ids, p_user_ids, p_provisioned_emails, p_eligible) as incoming(resource_id, user_id, provisioned_email, eligible)
         join {{ index .Options "Namespace" }}.users u on u.id = incoming.user_id
       on conflict (connection_id, resource_id) do update
         set eligible = excluded.eligible, updated_at = now()
-        where saved.user_id = excluded.user_id;
+        where saved.user_id = excluded.user_id and saved.provisioned_email = excluded.provisioned_email;
     get diagnostics affected_count = row_count;
     if affected_count <> expected_count then
         raise exception using errcode = '22023', message = 'SCIM SAML resource identity is immutable';
@@ -150,10 +157,34 @@ end;
 $$;
 
 create function {{ index .Options "Namespace" }}.appflowy_scim_set_user_binding(
-    p_connection_id uuid, p_resource_id uuid, p_user_id uuid, p_eligible boolean
+    p_connection_id uuid, p_resource_id uuid, p_user_id uuid, p_provisioned_email text, p_eligible boolean
 ) returns void language sql security invoker set search_path = pg_catalog as $$
     select {{ index .Options "Namespace" }}.appflowy_scim_set_user_bindings(
-      p_connection_id, array[p_resource_id], array[p_user_id], array[p_eligible]);
+      p_connection_id, array[p_resource_id], array[p_user_id], array[p_provisioned_email], array[p_eligible]);
+$$;
+
+-- Terminal SCIM deletion retires the exact resource proof. Keeping an ineligible
+-- row would collide with UNIQUE(connection_id,user_id) when the directory later
+-- re-provisions the retained account with a fresh SCIM resource UUID. Provider
+-- trust and session provenance remain sticky and cannot restore legacy JIT.
+create function {{ index .Options "Namespace" }}.appflowy_scim_delete_user_binding(
+    p_connection_id uuid, p_resource_id uuid
+) returns void language plpgsql security invoker set search_path = pg_catalog as $$
+declare
+    canonical_user_id uuid;
+begin
+    if p_connection_id is null or p_resource_id is null
+       or p_connection_id = '00000000-0000-0000-0000-000000000000'::uuid
+       or p_resource_id = '00000000-0000-0000-0000-000000000000'::uuid then
+        raise exception using errcode = '22023', message = 'Invalid SCIM SAML resource deletion';
+    end if;
+    select user_id into canonical_user_id from {{ index .Options "Namespace" }}.sso_scim_users
+      where connection_id = p_connection_id and resource_id = p_resource_id;
+    if not found then return; end if;
+    perform id from {{ index .Options "Namespace" }}.users where id = canonical_user_id for update;
+    delete from {{ index .Options "Namespace" }}.sso_scim_users
+      where connection_id = p_connection_id and resource_id = p_resource_id and user_id = canonical_user_id;
+end;
 $$;
 
 -- The caller must additionally prove, in its own transaction, that the orphan
@@ -214,6 +245,7 @@ begin
          select 1 from {{ index .Options "Namespace" }}.sso_scim_users u
          join {{ index .Options "Namespace" }}.sso_scim_connections c using (connection_id)
          where u.user_id = canonical.id and u.eligible and c.enabled and c.sso_provider_id = p_provider_id
+           and u.provisioned_email = lower(btrim(canonical.email))
        )
        or exists (select 1 from {{ index .Options "Namespace" }}.sso_scim_users where user_id = orphan.id)
        or exists (select 1 from {{ index .Options "Namespace" }}.mfa_factors where user_id = orphan.id)
@@ -252,6 +284,8 @@ end;
 $$;
 
 revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_set_connection(uuid,uuid,boolean) from public;
-revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_set_user_bindings(uuid,uuid[],uuid[],boolean[]) from public;
-revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_set_user_binding(uuid,uuid,uuid,boolean) from public;
+revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_set_user_bindings(uuid,uuid[],uuid[],text[],boolean[]) from public;
+revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_set_user_binding(uuid,uuid,uuid,text,boolean) from public;
 revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_repair_saml_identity(uuid,uuid,uuid) from public;
+
+revoke execute on function {{ index .Options "Namespace" }}.appflowy_scim_delete_user_binding(uuid,uuid) from public;

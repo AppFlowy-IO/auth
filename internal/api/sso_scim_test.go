@@ -51,7 +51,7 @@ func (ts *SSOTestSuite) provisionSCIMSAMLUser() apiSCIMSAMLFixture {
 }
 
 func (ts *SSOTestSuite) setSCIMSAMLEligibility(f apiSCIMSAMLFixture, eligible bool) {
-	require.NoError(ts.T(), ts.API.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ?)", f.connectionID, f.resourceID, f.user.ID, eligible).Exec())
+	require.NoError(ts.T(), ts.API.db.RawQuery("SELECT appflowy_scim_set_user_binding(?, ?, ?, ?, ?)", f.connectionID, f.resourceID, f.user.ID, f.user.GetEmail(), eligible).Exec())
 }
 
 func (ts *SSOTestSuite) linkSCIMSAMLUser(f apiSCIMSAMLFixture) *models.User {
@@ -282,4 +282,46 @@ func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
 	var count int
 	require.NoError(t, ts.API.db.RawQuery("SELECT count(*) FROM users").First(&count))
 	require.Equal(t, 1, count, "first and repeated signed SAML sign-in must never create a competing account")
+}
+
+func (ts *SSOTestSuite) TestSCIMSAMLAuthEmailChangeRejectsPKCEAndRefresh() {
+	t := ts.T()
+	f := ts.provisionSCIMSAMLUser()
+	linked := ts.linkSCIMSAMLUser(f)
+	request := httptest.NewRequest(http.MethodPost, "/sso/saml/acs", nil)
+	issued, err := ts.API.issueRefreshToken(request, http.Header{}, ts.API.db, linked, models.SSOSAML, models.GrantParams{SAMLProviderID: &f.provider.ID})
+	require.NoError(t, err)
+	verifier := "email-change-scim-saml-pkce-verifier-with-enough-entropy"
+	digest := sha256.Sum256([]byte(verifier))
+	flow, err := models.NewFlowState(models.FlowStateParams{
+		ProviderType: "sso:" + f.provider.ID.String(), AuthenticationMethod: models.SSOSAML,
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(digest[:]), CodeChallengeMethod: "s256",
+	})
+	require.NoError(t, err)
+	code := "scim-saml-email-change-code"
+	flow.AuthCode = &code
+	flow.UserID = &linked.ID
+	now := time.Now()
+	flow.AuthCodeIssuedAt = &now
+	require.NoError(t, ts.API.db.Create(flow))
+	// Simulate a completed Auth email update before the provisioning profile
+	// changes. The cached eligibility bit remains true, but its email proof is old.
+	require.NoError(t, ts.API.db.RawQuery("UPDATE users SET email='changed@example.test' WHERE id=?", linked.ID).Exec())
+	for grant, body := range map[string]map[string]string{
+		"pkce":          {"auth_code": code, "code_verifier": verifier},
+		"refresh_token": {"refresh_token": issued.RefreshToken},
+	} {
+		denied := ts.scimTokenRequest(grant, body)
+		require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+		require.Contains(t, denied.Body.String(), apierrors.ErrorCodeSAMLSCIMProvisioningRequired)
+		require.NotContains(t, denied.Body.String(), "access_token")
+	}
+	var sessions int
+	require.NoError(t, ts.API.db.RawQuery("SELECT count(*) FROM sessions WHERE user_id=?", linked.ID).First(&sessions))
+	require.Equal(t, 1, sessions, "refused PKCE must not mint another session")
+	require.NoError(t, ts.API.db.RawQuery("UPDATE users SET email='alice@example.test' WHERE id=?", linked.ID).Exec())
+	exchanged := ts.scimTokenRequest("pkce", map[string]string{"auth_code": code, "code_verifier": verifier})
+	require.Equal(t, http.StatusOK, exchanged.Code, exchanged.Body.String())
+	refreshed := ts.scimTokenRequest("refresh_token", map[string]string{"refresh_token": issued.RefreshToken})
+	require.Equal(t, http.StatusOK, refreshed.Code, refreshed.Body.String())
 }
