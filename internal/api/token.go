@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/gofrs/uuid"
 
@@ -262,6 +263,13 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
+		if authMethod == models.SSOSAML && strings.HasPrefix(flowState.ProviderType, "sso:") {
+			id, err := uuid.FromString(strings.TrimPrefix(flowState.ProviderType, "sso:"))
+			if err != nil {
+				return samlProvisioningError(models.ErrSAMLIdentityConflict)
+			}
+			grantParams.SAMLProviderID = &id
+		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
 			"provider_type": flowState.ProviderType,
 		}); terr != nil {
@@ -319,6 +327,15 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 	}
 
 	err = tx.Transaction(func(tx *storage.Connection) error {
+		// Match the provider/user/session lock order used by SAML sign-in,
+		// refresh, provisioning and explicit duplicate repair.
+		currentSession, terr := models.FindSessionByID(tx, sessionId, false)
+		if terr != nil {
+			return terr
+		}
+		if _, terr = a.tokenService.LockSAMLSession(tx, user, currentSession); terr != nil {
+			return terr
+		}
 		if terr := models.AddClaimToSession(tx, sessionId, authenticationMethod); terr != nil {
 			return terr
 		}

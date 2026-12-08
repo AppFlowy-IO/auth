@@ -39,6 +39,9 @@ type Settings struct {
 	SmsProvider       string           `json:"sms_provider"`
 	SAMLEnabled       bool             `json:"saml_enabled"`
 	PasskeysEnabled   bool             `json:"passkeys_enabled"`
+	// Version 1 includes scoped SCIM linking, live provisioning checks during
+	// SAML/PKCE/refresh, and the atomic auth-owned provisioning SQL contract.
+	SCIMSAMLLinkingVersion int `json:"scim_saml_linking_version"`
 }
 
 func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
@@ -73,11 +76,12 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 			Phone:          config.External.Phone.Enabled,
 			Zoom:           config.External.Zoom.Enabled,
 		},
-		DisableSignup:     config.DisableSignup,
-		MailerAutoconfirm: config.Mailer.Autoconfirm,
-		PhoneAutoconfirm:  config.Sms.Autoconfirm,
-		SmsProvider:       config.Sms.Provider,
-		SAMLEnabled:       config.SAML.Enabled,
-		PasskeysEnabled:   config.Passkey.Enabled,
+		DisableSignup:          config.DisableSignup,
+		MailerAutoconfirm:      config.Mailer.Autoconfirm,
+		PhoneAutoconfirm:       config.Sms.Autoconfirm,
+		SmsProvider:            config.Sms.Provider,
+		SAMLEnabled:            config.SAML.Enabled,
+		PasskeysEnabled:        config.Passkey.Enabled,
+		SCIMSAMLLinkingVersion: 1,
 	})
 }

@@ -296,7 +296,7 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 
 	decision, terr := models.DetermineAccountLinking(tx, config, userData.Emails, aud, providerType, userData.Metadata.Subject)
 	if terr != nil {
-		return 0, nil, terr
+		return 0, nil, samlProvisioningError(terr)
 	}
 
 	switch decision.Decision {

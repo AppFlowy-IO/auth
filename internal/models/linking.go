@@ -67,6 +67,12 @@ func DetermineAccountLinking(tx *storage.Connection, config *conf.GlobalConfigur
 	// this is the linking domain for the new identity
 	candidateLinkingDomain := GetAccountLinkingDomain(providerName, config.Experimental.ProvidersWithOwnLinkingDomain)
 
+	if result, err := determineSCIMSAMLLinking(tx, config, candidateEmail, aud, providerName, sub); err != nil {
+		return AccountLinkingResult{}, err
+	} else if result != nil {
+		return *result, nil
+	}
+
 	if identity, terr := FindIdentityByIdAndProvider(tx, sub, providerName); terr == nil {
 		// account exists
 
