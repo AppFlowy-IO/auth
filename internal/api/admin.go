@@ -568,10 +568,36 @@ func (a *API) adminUserDelete(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	})
 	if err != nil {
+		if isRetryableAdminDeleteError(err) {
+			// The transaction has rolled back, including its audit entry and all
+			// cascades. A competing account/permission change may safely be retried.
+			w.Header().Set("Retry-After", "1")
+			return apierrors.NewHTTPError(http.StatusServiceUnavailable, apierrors.ErrorCodeUnexpectedFailure,
+				"Account changes are busy. Retry this request.").WithInternalError(err)
+		}
 		return err
 	}
 
 	return sendJSON(w, http.StatusOK, map[string]interface{}{})
+}
+
+// Deletion cascades can contend with another service's transaction. Preserve
+// this distinction without returning PostgreSQL statements or identifiers.
+func isRetryableAdminDeleteError(err error) bool {
+	var httpErr *apierrors.HTTPError
+	if errors.As(err, &httpErr) {
+		err = httpErr.InternalError
+	}
+	var postgresError interface{ SQLState() string }
+	if !errors.As(err, &postgresError) {
+		return false
+	}
+	switch postgresError.SQLState() {
+	case "55P03", "40P01", "40001":
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *API) adminUserDeleteFactor(w http.ResponseWriter, r *http.Request) error {
