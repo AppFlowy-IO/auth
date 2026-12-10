@@ -44,6 +44,8 @@ func TruncateAll(conn *storage.Connection) error {
 			(&pop.Model{Value: Challenge{}}).TableName(),
 			(&pop.Model{Value: AMRClaim{}}).TableName(),
 			(&pop.Model{Value: SSOProvider{}}).TableName(),
+			// Provider deletion creates these policy rows; clear them afterwards.
+			"sso_scim_provider_tombstones",
 			(&pop.Model{Value: SSODomain{}}).TableName(),
 			(&pop.Model{Value: SAMLProvider{}}).TableName(),
 			(&pop.Model{Value: SAMLRelayState{}}).TableName(),

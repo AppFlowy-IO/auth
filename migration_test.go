@@ -40,6 +40,7 @@ func TestSCIMSAMLMigrationBoundsAuthenticationTableLocks(t *testing.T) {
 	require.NoError(t, db.RawQuery("CREATE SCHEMA "+quotedSchema).Exec())
 	t.Cleanup(func() { require.NoError(t, db.RawQuery("DROP SCHEMA "+quotedSchema+" CASCADE").Exec()) })
 	db.Dialect.Details().Options["Namespace"] = namespace
+	db.Dialect.Details().Options["migration_table_name"] = "schema_migrations"
 	box, err := pop.NewMigrationBox(embeddedMigrations, db.Connection)
 	require.NoError(t, err)
 	box.SchemaPath = ""
@@ -71,7 +72,18 @@ func TestSCIMSAMLMigrationBoundsAuthenticationTableLocks(t *testing.T) {
 		OR EXISTS (SELECT 1 FROM schema_migrations WHERE version = '20261208100354')`).First(&partialObjects))
 	require.False(t, partialObjects, "failed migration must roll back DDL and its migration receipt")
 	require.NoError(t, tx.Rollback(context.Background()))
+	// Reopen one-shot migration readers as a restarted CLI would. Reusing a
+	// failed runner consumes empty SQL and can falsely report a successful retry.
+	box, err = pop.NewMigrationBox(embeddedMigrations, db.Connection)
+	require.NoError(t, err)
+	box.SchemaPath = ""
 	require.NoError(t, box.Up(), "native migration should be safely retryable after contention clears")
+	var migrated bool
+	require.NoError(t, db.RawQuery(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'sso_providers' AND column_name = 'scim_required')
+		AND to_regclass(current_schema() || '.sso_scim_connections') IS NOT NULL
+		AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '20261208100354')`).First(&migrated))
+	require.True(t, migrated, "a retry must create the schema, not only its migration receipt")
 	var lockTimeout string
 	require.NoError(t, db.RawQuery("SHOW lock_timeout").First(&lockTimeout))
 	require.Equal(t, "0", lockTimeout, "migration timeout must not leak into later authentication queries")
@@ -102,6 +114,7 @@ func TestLegacyPasswordAccountUpgrade(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.RawQuery("DROP SCHEMA "+quotedSchema+" CASCADE").Exec()) })
 
 	db.Dialect.Details().Options["Namespace"] = namespace
+	db.Dialect.Details().Options["migration_table_name"] = "schema_migrations"
 	box, err := pop.NewMigrationBox(embeddedMigrations, db.Connection)
 	require.NoError(t, err)
 	box.SchemaPath = ""

@@ -33,14 +33,11 @@ func determineSCIMSAMLLinking(tx *storage.Connection, config *conf.GlobalConfigu
 	if err != nil {
 		return nil, nil
 	}
-	var sso SSOProvider
-	err = tx.RawQuery("SELECT * FROM sso_providers WHERE id = ? FOR SHARE", providerID).First(&sso)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
+	sso, err := lockSAMLProvider(tx, providerID)
+	if err != nil {
 		return nil, err
 	}
-	if !sso.SCIMRequired {
+	if sso == nil || !sso.SCIMRequired {
 		return nil, nil
 	}
 	if !sso.IsEnabled() || !email.Verified || subject == "" {
@@ -161,14 +158,11 @@ func lockSCIMProvisionedUser(tx *storage.Connection, config *conf.GlobalConfigur
 // A legacy provider keeps its existing policy. Call it before locking a session,
 // so repair and refresh consistently acquire provider, user, then session locks.
 func LockSCIMSAMLUser(tx *storage.Connection, config *conf.GlobalConfiguration, providerID, userID uuid.UUID, aud string) error {
-	var sso SSOProvider
-	err := tx.RawQuery("SELECT * FROM sso_providers WHERE id = ? FOR SHARE", providerID).First(&sso)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrSAMLProvisioningRequired
-	} else if err != nil {
+	sso, err := lockSAMLProvider(tx, providerID)
+	if err != nil {
 		return err
 	}
-	if !sso.SCIMRequired {
+	if sso == nil || !sso.SCIMRequired {
 		return nil
 	}
 	if !sso.IsEnabled() {
@@ -187,6 +181,28 @@ func LockSCIMSAMLUser(tx *storage.Connection, config *conf.GlobalConfiguration, 
 		return ErrSAMLIdentityConflict
 	}
 	return nil
+}
+
+// lockSAMLProvider preserves legacy sessions after an ordinary provider is
+// deleted. Managed providers leave a durable tombstone in the same transaction
+// as deletion, so removing their policy row cannot restore legacy admission.
+// The row lock serializes live-provider admission with opt-in and deletion.
+func lockSAMLProvider(tx *storage.Connection, providerID uuid.UUID) (*SSOProvider, error) {
+	var sso SSOProvider
+	err := tx.RawQuery("SELECT * FROM sso_providers WHERE id = ? FOR SHARE", providerID).First(&sso)
+	if err == nil {
+		return &sso, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var managed bool
+	if err := tx.RawQuery("SELECT EXISTS (SELECT 1 FROM sso_scim_provider_tombstones WHERE sso_provider_id = ?)", providerID).First(&managed); err != nil {
+		return nil, err
+	}
+	if managed {
+		return nil, ErrSAMLProvisioningRequired
+	}
+	return nil, nil
 }
 
 // SAMLSessionProvider returns durable authentication provenance. Sessions made by
