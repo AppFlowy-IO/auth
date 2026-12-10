@@ -87,8 +87,9 @@ type CreateSSOProviderParams struct {
 	AttributeMapping models.SAMLAttributeMapping `json:"attribute_mapping"`
 	NameIDFormat     string                      `json:"name_id_format"`
 
-	ResourceID *string `json:"resource_id,omitempty"`
-	Disabled   *bool   `json:"disabled,omitempty"`
+	ResourceID   *string `json:"resource_id,omitempty"`
+	Disabled     *bool   `json:"disabled,omitempty"`
+	SCIMRequired *bool   `json:"scim_required,omitempty"`
 }
 
 func (p *CreateSSOProviderParams) validate(forUpdate bool) error {
@@ -249,6 +250,9 @@ func (a *API) adminSSOProvidersCreate(w http.ResponseWriter, r *http.Request) er
 	if params.Disabled != nil {
 		provider.Disabled = params.Disabled
 	}
+	if params.SCIMRequired != nil {
+		provider.SCIMRequired = *params.SCIMRequired
+	}
 	if params.MetadataURL != "" {
 		provider.SAMLProvider.MetadataURL = &params.MetadataURL
 	}
@@ -310,6 +314,14 @@ func (a *API) adminSSOProvidersUpdate(w http.ResponseWriter, r *http.Request) er
 	updateSAMLProvider := false
 
 	provider := getSSOProvider(ctx)
+	if params.SCIMRequired != nil && !*params.SCIMRequired && provider.SCIMRequired {
+		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed,
+			"SCIM-required sign-in cannot be changed back to just-in-time provisioning")
+	}
+	if params.SCIMRequired != nil && *params.SCIMRequired && !provider.SCIMRequired {
+		provider.SCIMRequired = true
+		modified = true
+	}
 
 	if params.MetadataXML != "" || params.MetadataURL != "" {
 		// metadata is being updated
@@ -416,6 +428,17 @@ func (a *API) adminSSOProvidersUpdate(w http.ResponseWriter, r *http.Request) er
 
 	if modified {
 		if err := db.Transaction(func(tx *storage.Connection) error {
+			// A trust update can set the sticky flag while metadata is fetched
+			// outside this transaction. Never overwrite it with the earlier read.
+			var current models.SSOProvider
+			if terr := tx.RawQuery("SELECT * FROM sso_providers WHERE id = ? FOR UPDATE", provider.ID).First(&current); terr != nil {
+				return terr
+			}
+			if current.SCIMRequired && params.SCIMRequired != nil && !*params.SCIMRequired {
+				return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed,
+					"SCIM-required sign-in cannot be changed back to just-in-time provisioning")
+			}
+			provider.SCIMRequired = provider.SCIMRequired || current.SCIMRequired
 			if terr := tx.Eager().Update(provider); terr != nil {
 				return terr
 			}

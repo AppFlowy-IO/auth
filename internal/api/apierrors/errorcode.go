@@ -58,6 +58,8 @@ const (
 	ErrorCodeSAMLIdPNotFound                   ErrorCode = "saml_idp_not_found"
 	ErrorCodeSAMLAssertionNoUserID             ErrorCode = "saml_assertion_no_user_id"
 	ErrorCodeSAMLAssertionNoEmail              ErrorCode = "saml_assertion_no_email"
+	ErrorCodeSAMLSCIMProvisioningRequired      ErrorCode = "saml_scim_provisioning_required"
+	ErrorCodeSAMLSCIMIdentityConflict          ErrorCode = "saml_scim_identity_conflict"
 	ErrorCodeUserAlreadyExists                 ErrorCode = "user_already_exists"
 	ErrorCodeSSOProviderNotFound               ErrorCode = "sso_provider_not_found"
 	ErrorCodeSSOProviderDisabled               ErrorCode = "sso_provider_disabled"

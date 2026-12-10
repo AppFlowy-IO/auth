@@ -282,6 +282,7 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 	var grantParams models.GrantParams
 
 	grantParams.FillGrantParams(r)
+	grantParams.SAMLProviderID = &ssoProvider.ID
 
 	if !notAfter.IsZero() {
 		grantParams.SessionNotAfter = &notAfter
@@ -315,6 +316,7 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 		if flowState != nil && flowState.IsPKCE() {
 			// PKCE flow: update flow state with user ID
 			flowState.UserID = &(user.ID)
+			flowState.ProviderType = providerType
 			if terr := tx.Update(flowState); terr != nil {
 				return terr
 			}

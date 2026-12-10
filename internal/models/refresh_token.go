@@ -48,6 +48,8 @@ type GrantParams struct {
 
 	OAuthClientID *uuid.UUID
 	Scopes        *string
+	// SAMLProviderID is trusted server-side provenance, never a request field.
+	SAMLProviderID *uuid.UUID
 
 	UserAgent string
 	IP        string

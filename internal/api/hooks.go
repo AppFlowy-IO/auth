@@ -85,7 +85,7 @@ func (a *API) triggerBeforeUserCreatedExternal(
 		return nil
 	})
 	if err != nil {
-		return err
+		return samlProvisioningError(err)
 	}
 
 	if decision.Decision != models.CreateAccount {

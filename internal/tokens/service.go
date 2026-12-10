@@ -272,6 +272,11 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 		var newTokenResponse *AccessTokenResponse
 
 		err = db.Transaction(func(tx *storage.Connection) error {
+			// Fence SAML eligibility before refresh-token/session locks. The SQL
+			// provisioning writer and duplicate repair take the same user fence.
+			if _, terr := s.LockSAMLSession(tx, user, session); terr != nil {
+				return terr
+			}
 			user, anyToken, session, terr := models.FindUserWithRefreshToken(tx, config.Security.DBEncryption, params.RefreshToken, true /* forUpdate */)
 			if terr != nil {
 				if models.IsNotFoundError(terr) {
@@ -663,9 +668,20 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	if terr != nil {
 		return "", 0, terr
 	}
+	samlProviderID, terr := s.LockSAMLSession(tx, params.User, session)
+	if terr != nil {
+		return "", 0, terr
+	}
 	aal, amr, terr := session.CalculateAALAndAMR(params.User)
 	if terr != nil {
 		return "", 0, terr
+	}
+	if samlProviderID != nil {
+		for i := range amr {
+			if amr[i].Method == models.SSOSAML.String() {
+				amr[i].Provider = samlProviderID.String()
+			}
+		}
 	}
 
 	issuedAt := s.now().UTC()
@@ -857,6 +873,17 @@ func (s *Service) IssueRefreshToken(r *http.Request, responseHeaders http.Header
 
 	err := conn.Transaction(func(tx *storage.Connection) error {
 		var terr error
+		if authenticationMethod == models.SSOSAML {
+			if grantParams.SAMLProviderID == nil {
+				grantParams.SAMLProviderID, terr = models.LegacySAMLProvider(tx, user.ID)
+				if terr != nil {
+					return SAMLProvisioningError(terr)
+				}
+			}
+			if terr = models.LockSCIMSAMLUser(tx, config, *grantParams.SAMLProviderID, user.ID, user.Aud); terr != nil {
+				return SAMLProvisioningError(terr)
+			}
+		}
 
 		if config.Security.RefreshTokenAlgorithmVersion == 2 {
 			session, terr := models.NewSession(user.ID, grantParams.FactorID)
@@ -901,6 +928,11 @@ func (s *Service) IssueRefreshToken(r *http.Request, responseHeaders http.Header
 
 		if grantParams.OAuthClientID != nil && *grantParams.OAuthClientID != uuid.Nil {
 			oAuthClientID = grantParams.OAuthClientID
+		}
+		if grantParams.SAMLProviderID != nil {
+			if terr = tx.RawQuery("INSERT INTO sso_scim_sessions(session_id, sso_provider_id) VALUES (?, ?)", sessionID, *grantParams.SAMLProviderID).Exec(); terr != nil {
+				return terr
+			}
 		}
 
 		terr = models.AddClaimToSession(tx, sessionID, authenticationMethod)

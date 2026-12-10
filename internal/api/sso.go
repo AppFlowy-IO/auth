@@ -85,7 +85,7 @@ func (a *API) SingleSignOn(w http.ResponseWriter, r *http.Request) error {
 
 	// Always create flow state for all SSO flows
 	flowParams := models.FlowStateParams{
-		ProviderType:         models.SSOSAML.String(),
+		ProviderType:         "sso:" + ssoProvider.ID.String(),
 		AuthenticationMethod: models.SSOSAML,
 		CodeChallenge:        codeChallenge,
 		CodeChallengeMethod:  codeChallengeMethod,
