@@ -68,7 +68,7 @@ type User struct {
 
 	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at" db:"updated_at"`
-	BannedUntil *time.Time `json:"banned_until,omitempty" db:"banned_until"`
+	BannedUntil *BanExpiry `json:"banned_until,omitempty" db:"banned_until"`
 	DeletedAt   *time.Time `json:"deleted_at,omitempty" db:"deleted_at"`
 	IsAnonymous bool       `json:"is_anonymous" db:"is_anonymous"`
 
@@ -187,7 +187,7 @@ func (u *User) BeforeSave(tx *pop.Connection) error {
 	if u.LastSignInAt != nil && u.LastSignInAt.IsZero() {
 		u.LastSignInAt = nil
 	}
-	if u.BannedUntil != nil && u.BannedUntil.IsZero() {
+	if u.BannedUntil != nil && u.BannedUntil.isZero() {
 		u.BannedUntil = nil
 	}
 	return nil
@@ -865,18 +865,14 @@ func (u *User) Ban(tx *storage.Connection, duration time.Duration) error {
 	if duration == time.Duration(0) {
 		u.BannedUntil = nil
 	} else {
-		t := time.Now().Add(duration)
-		u.BannedUntil = &t
+		u.BannedUntil = NewBanExpiry(time.Now().Add(duration))
 	}
 	return tx.UpdateOnly(u, "banned_until")
 }
 
 // IsBanned checks if a user is banned or not
 func (u *User) IsBanned() bool {
-	if u.BannedUntil == nil {
-		return false
-	}
-	return time.Now().Before(*u.BannedUntil)
+	return u.BannedUntil.activeAt(time.Now())
 }
 
 func (u *User) HasMFAEnabled() bool {

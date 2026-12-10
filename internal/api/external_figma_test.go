@@ -247,7 +247,7 @@ func (ts *ExternalTestSuite) TestSignupExternalFigmaErrorWhenUserBanned() {
 	user, err := models.FindUserByEmailAndAudience(ts.API.db, "figma@example.com", ts.Config.JWT.Aud)
 	require.NoError(ts.T(), err)
 	t := time.Now().Add(24 * time.Hour)
-	user.BannedUntil = &t
+	user.BannedUntil = models.NewBanExpiry(t)
 	require.NoError(ts.T(), ts.API.db.UpdateOnly(user, "banned_until"))
 
 	u = performAuthorization(ts, "figma", code, "")

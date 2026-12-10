@@ -262,3 +262,9 @@ go vet ./...                            # No vet warnings
 go fmt ./...                            # Code formatted
 staticcheck ./...                       # Static analysis passes
 ```
+
+### SCIM account repair and older SAML sessions
+
+The native Admin list and get tests read a repaired account through the generated Admin client. PostgreSQL keeps a permanent ban on the retired UUID. The API returns its end date as `9999-12-31T23:59:59Z`, which existing clients can read. Repeating the repair keeps the original UUID and the old refresh token stays revoked.
+
+Legacy refresh and PKCE tests cover a SAML provider that changed a person’s NameID. Multiple subjects from one eligible provider resolve to the same account. Two distinct providers, a missing identity, or revoked provisioning each prevent an ambiguous or unauthorized grant.

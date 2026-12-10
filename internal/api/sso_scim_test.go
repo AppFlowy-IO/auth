@@ -55,11 +55,15 @@ func (ts *SSOTestSuite) setSCIMSAMLEligibility(f apiSCIMSAMLFixture, eligible bo
 }
 
 func (ts *SSOTestSuite) linkSCIMSAMLUser(f apiSCIMSAMLFixture) *models.User {
+	return ts.linkSCIMSAMLSubject(f, "okta-person-1")
+}
+
+func (ts *SSOTestSuite) linkSCIMSAMLSubject(f apiSCIMSAMLFixture, subject string) *models.User {
 	var linked *models.User
 	err := ts.API.db.Transaction(func(tx *storage.Connection) error {
 		data := &provider.UserProvidedData{
 			Emails:   []provider.Email{{Email: f.user.GetEmail(), Verified: true, Primary: true}},
-			Metadata: &provider.Claims{Subject: "okta-person-1", Email: f.user.GetEmail(), EmailVerified: true},
+			Metadata: &provider.Claims{Subject: subject, Email: f.user.GetEmail(), EmailVerified: true},
 		}
 		decision, user, err := ts.API.createAccountFromExternalIdentity(tx, httptest.NewRequest(http.MethodPost, "/sso/saml/acs", nil), data, "sso:"+f.provider.ID.String(), false)
 		if err != nil {

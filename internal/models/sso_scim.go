@@ -206,8 +206,8 @@ func lockSAMLProvider(tx *storage.Connection, providerID uuid.UUID) (*SSOProvide
 }
 
 // SAMLSessionProvider returns durable authentication provenance. Sessions made by
-// older servers have no provenance row; their single SAML identity is safe to
-// infer, while ambiguous identities require a fresh sign-in.
+// older servers have no provenance row. Their identities must agree on one
+// provider, including when that provider previously used another NameID.
 func SAMLSessionProvider(tx *storage.Connection, sessionID, userID uuid.UUID) (*uuid.UUID, error) {
 	var saved struct {
 		ProviderID uuid.UUID `db:"sso_provider_id"`
@@ -223,14 +223,17 @@ func SAMLSessionProvider(tx *storage.Connection, sessionID, userID uuid.UUID) (*
 
 // LegacySAMLProvider resolves only unambiguous pre-provenance SAML sign-ins.
 func LegacySAMLProvider(tx *storage.Connection, userID uuid.UUID) (*uuid.UUID, error) {
-	var identities []*Identity
-	if err := tx.Q().Where("user_id = ? AND provider LIKE 'sso:%'", userID).Limit(2).All(&identities); err != nil {
+	var providers []struct {
+		Provider string `db:"provider"`
+	}
+	if err := tx.RawQuery(`SELECT DISTINCT provider FROM identities
+		WHERE user_id = ? AND provider LIKE 'sso:%' LIMIT 2`, userID).All(&providers); err != nil {
 		return nil, err
 	}
-	if len(identities) != 1 {
+	if len(providers) != 1 {
 		return nil, ErrSAMLIdentityConflict
 	}
-	id, err := uuid.FromString(strings.TrimPrefix(identities[0].Provider, "sso:"))
+	id, err := uuid.FromString(strings.TrimPrefix(providers[0].Provider, "sso:"))
 	if err != nil {
 		return nil, ErrSAMLIdentityConflict
 	}
