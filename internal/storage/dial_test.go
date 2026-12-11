@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +118,40 @@ func TestConnection(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, db)
 		defer db.Close()
+	})
+
+	// Connection URL options of pgx v4 are translated when the config is
+	// validated. pgx v5 would otherwise forward them to the server, which
+	// refuses a connection that carries a parameter it does not know.
+	t.Run("DialContextLegacyURLOptions", func(t *testing.T) {
+		options := []string{
+			"statement_cache_mode=describe",
+			"statement_cache_mode=prepare",
+			"prefer_simple_protocol=true",
+			"prefer_simple_protocol=false",
+			"min_read_buffer_size=8192",
+			// accepted by v5, but its default mode then fails every query
+			"statement_cache_capacity=0",
+		}
+		for _, option := range options {
+			config := mustConfig(t)
+
+			sep := "?"
+			if strings.Contains(config.DB.URL, "?") {
+				sep = "&"
+			}
+			config.DB.URL += sep + option
+			require.NoError(t, config.DB.Validate(), option)
+
+			db, err := DialContext(ctx, config)
+			require.NoError(t, err, option)
+			require.NotNil(t, db)
+
+			var one int
+			require.NoError(t, db.RawQuery("select 1").First(&one), option)
+			require.Equal(t, 1, one)
+			require.NoError(t, db.Close())
+		}
 	})
 
 	t.Run("DialContextInvalidDriver", func(t *testing.T) {
