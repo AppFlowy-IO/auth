@@ -531,7 +531,7 @@ func (ts *TokenTestSuite) createBannedUser() *models.User {
 	t := time.Now()
 	u.EmailConfirmedAt = &t
 	t = t.Add(24 * time.Hour)
-	u.BannedUntil = &t
+	u.BannedUntil = models.NewBanExpiry(t)
 	require.NoError(ts.T(), ts.API.db.Create(u), "Error saving new test banned user")
 
 	ts.RefreshToken, err = models.GrantAuthenticatedUser(ts.API.db, u, models.GrantParams{})

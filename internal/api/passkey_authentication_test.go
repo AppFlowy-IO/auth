@@ -86,7 +86,7 @@ func (ts *PasskeyTestSuite) TestDiscoverableAuthenticationBannedUser() {
 
 	// Ban the user
 	bannedUntil := time.Now().Add(24 * time.Hour)
-	ts.TestUser.BannedUntil = &bannedUntil
+	ts.TestUser.BannedUntil = models.NewBanExpiry(bannedUntil)
 	require.NoError(ts.T(), ts.API.db.Update(ts.TestUser))
 
 	w := ts.makeRequest(http.MethodPost, "http://localhost/passkeys/authentication/options", nil)

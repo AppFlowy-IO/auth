@@ -817,7 +817,7 @@ func (ts *VerifyTestSuite) TestVerifyBannedUser() {
 	u.EmailChangeSentAt = &t
 
 	t = time.Now().Add(24 * time.Hour)
-	u.BannedUntil = &t
+	u.BannedUntil = models.NewBanExpiry(t)
 	require.NoError(ts.T(), ts.API.db.Update(u))
 	require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), u.ConfirmationToken, models.ConfirmationToken))
 	require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), u.RecoveryToken, models.RecoveryToken))
