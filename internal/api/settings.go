@@ -43,6 +43,9 @@ type Settings struct {
 	// terminal resource retirement, plus scoped linking and live checks during
 	// SAML/PKCE/refresh, and the atomic auth-owned provisioning SQL contract.
 	SCIMSAMLLinkingVersion int `json:"scim_saml_linking_version"`
+	// Cloud must use the same ordinary account role as lockSCIMProvisionedUser
+	// before retiring a duplicate. An empty configured role is a valid value.
+	SCIMSAMLAccountRole string `json:"scim_saml_account_role"`
 }
 
 func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
@@ -84,5 +87,6 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 		SAMLEnabled:            config.SAML.Enabled,
 		PasskeysEnabled:        config.Passkey.Enabled,
 		SCIMSAMLLinkingVersion: 2,
+		SCIMSAMLAccountRole:    config.JWT.DefaultGroupName,
 	})
 }

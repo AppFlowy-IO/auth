@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/supabase/auth/internal/conf"
 )
 
 func TestSettings_DefaultProviders(t *testing.T) {
@@ -73,4 +74,19 @@ func TestSettings_EmailDisabled(t *testing.T) {
 
 	p := resp.ExternalProviders
 	require.False(t, p.Email)
+}
+
+func TestSettingsSCIMSAMLAccountRole(t *testing.T) {
+	api := &API{config: &conf.GlobalConfiguration{}}
+	for _, role := range []string{"authenticated", "employee", ""} {
+		api.config.JWT.DefaultGroupName = role
+		w := httptest.NewRecorder()
+		require.NoError(t, api.Settings(w, httptest.NewRequest(http.MethodGet, "/settings", nil)))
+		require.Equal(t, http.StatusOK, w.Code)
+		var body map[string]json.RawMessage
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+		var advertised string
+		require.NoError(t, json.Unmarshal(body["scim_saml_account_role"], &advertised))
+		require.Equal(t, role, advertised)
+	}
 }
