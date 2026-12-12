@@ -323,6 +323,14 @@ func (u *User) UpdateUserEmailFromIdentities(tx *storage.Connection) error {
 	return nil
 }
 
+// LockCurrentEmail serializes an email edit with directory renames. An
+// address read before the transaction cannot overwrite a newer login.
+func (u *User) LockCurrentEmail(tx *storage.Connection) (bool, error) {
+	var current bool
+	err := tx.RawQuery("SELECT COALESCE(email, '') = ? FROM users WHERE id = ? FOR UPDATE", u.GetEmail(), u.ID).First(&current)
+	return current, err
+}
+
 // SetEmail sets the user's email
 func (u *User) SetEmail(tx *storage.Connection, email string) error {
 	u.Email = storage.NullString(email)

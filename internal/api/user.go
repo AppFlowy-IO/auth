@@ -318,6 +318,11 @@ func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	err := db.Transaction(func(tx *storage.Connection) error {
+		if params.Email != "" {
+			if err := lockEmailEdit(tx, user); err != nil {
+				return err
+			}
+		}
 		var terr error
 		if params.Password != nil {
 			var sessionID *uuid.UUID
@@ -415,4 +420,15 @@ func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	return sendJSON(w, http.StatusOK, user)
+}
+
+func lockEmailEdit(tx *storage.Connection, user *models.User) error {
+	current, err := user.LockCurrentEmail(tx)
+	if err != nil {
+		return apierrors.NewInternalServerError("Unable to verify current login email").WithInternalError(err)
+	}
+	if !current {
+		return apierrors.NewConflictError("Login email changed. Reload the user before editing it.")
+	}
+	return nil
 }

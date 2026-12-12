@@ -189,6 +189,11 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	err = db.Transaction(func(tx *storage.Connection) error {
+		if params.Email != "" {
+			if err := lockEmailEdit(tx, user); err != nil {
+				return err
+			}
+		}
 		if params.Role != "" {
 			if terr := user.SetRole(tx, params.Role); terr != nil {
 				return terr
@@ -318,6 +323,10 @@ func (a *API) adminUserUpdate(w http.ResponseWriter, r *http.Request) error {
 	})
 
 	if err != nil {
+		var conflict *apierrors.HTTPError
+		if errors.As(err, &conflict) && conflict.HTTPStatus == http.StatusConflict {
+			return conflict
+		}
 		return apierrors.NewInternalServerError("Error updating user").WithInternalError(err)
 	}
 
