@@ -947,3 +947,23 @@ func (ts *AdminTestSuite) TestAdminUserCreateValidationErrors() {
 
 	}
 }
+
+func (ts *AdminTestSuite) TestAdminEmailEditRefusesAnOutdatedProfile() {
+	t := ts.T()
+	user, err := models.NewUser("", "old@example.org", "", ts.Config.JWT.Aud, nil)
+	require.NoError(t, err)
+	require.NoError(t, ts.API.db.Create(user))
+	// The request's context holds the account as it looked before a concurrent rename committed.
+	require.NoError(t, ts.API.db.RawQuery("UPDATE users SET email=? WHERE id=?", "new@example.org", user.ID).Exec())
+	req := httptest.NewRequest(http.MethodPut, "/admin/users/"+user.ID.String(), bytes.NewBufferString(`{"email":"old@example.org","role":"guest"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(withUser(req.Context(), user))
+	err = ts.API.adminUserUpdate(httptest.NewRecorder(), req)
+	var response *apierrors.HTTPError
+	require.ErrorAs(t, err, &response)
+	require.Equal(t, http.StatusConflict, response.HTTPStatus)
+	saved, err := models.FindUserByID(ts.API.db, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, "new@example.org", saved.GetEmail())
+	require.Equal(t, user.Role, saved.Role)
+}
