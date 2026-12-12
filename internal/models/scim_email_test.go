@@ -86,3 +86,33 @@ func TestSCIMRenameRefusesProtectedAndInactive(t *testing.T) {
 	f.binding(false)
 	require.Error(t, f.renameEmail(f.db, newSCIMEmail))
 }
+
+func TestSCIMRenameInvalidatesOnlyAffectedLoginState(t *testing.T) {
+	f := newSCIMSAMLFixture(t, false)
+	f.binding(true)
+	other := f.createUser("other@example.test", false)
+	for _, user := range []*User{f.user, other} {
+		require.NoError(t, f.db.RawQuery("INSERT INTO sessions(id,user_id) VALUES(?, ?)", uuid.Must(uuid.NewV4()), user.ID).Exec())
+		require.NoError(t, CreateOneTimeToken(f.db, user.ID, user.GetEmail(), uuid.Must(uuid.NewV4()).String(), RecoveryToken))
+	}
+	require.NoError(t, f.renameEmail(f.db, newSCIMEmail))
+	f.checkEmail(newSCIMEmail)
+	for _, user := range []*User{f.user, other} {
+		var count int
+		require.NoError(t, f.db.RawQuery("SELECT (SELECT count(*) FROM sessions WHERE user_id=?) + (SELECT count(*) FROM one_time_tokens WHERE user_id=?)", user.ID, user.ID).First(&count))
+		if user == other {
+			require.Equal(t, 2, count)
+		} else {
+			require.Zero(t, count)
+		}
+	}
+}
+
+func TestSCIMRenameRejectsIndependentIdentity(t *testing.T) {
+	f := newSCIMSAMLFixture(t, true)
+	identity, err := NewIdentity(f.user, "google", map[string]interface{}{"sub": "another-subject", "email": f.user.GetEmail()})
+	require.NoError(t, err)
+	require.NoError(t, f.db.Create(identity))
+	require.Error(t, f.renameEmail(f.db, newSCIMEmail))
+	f.checkEmail(f.user.GetEmail())
+}

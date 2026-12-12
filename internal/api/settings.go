@@ -39,13 +39,15 @@ type Settings struct {
 	SmsProvider       string           `json:"sms_provider"`
 	SAMLEnabled       bool             `json:"saml_enabled"`
 	PasskeysEnabled   bool             `json:"passkeys_enabled"`
-	// Version 2 binds provisioning to an immutable directory email and supports
+	// Version 2 binds provisioning to a verified directory email and supports
 	// terminal resource retirement, plus scoped linking and live checks during
 	// SAML/PKCE/refresh, and the atomic auth-owned provisioning SQL contract.
 	SCIMSAMLLinkingVersion int `json:"scim_saml_linking_version"`
 	// Cloud must use the same ordinary account role as lockSCIMProvisionedUser
 	// before retiring a duplicate. An empty configured role is a valid value.
 	SCIMSAMLAccountRole string `json:"scim_saml_account_role"`
+	// Independent of SAML linking so rolling upgrades can keep serving old peers.
+	SCIMLoginEmailChangeVersion int `json:"scim_login_email_change_version"`
 }
 
 func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
@@ -80,13 +82,14 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 			Phone:          config.External.Phone.Enabled,
 			Zoom:           config.External.Zoom.Enabled,
 		},
-		DisableSignup:          config.DisableSignup,
-		MailerAutoconfirm:      config.Mailer.Autoconfirm,
-		PhoneAutoconfirm:       config.Sms.Autoconfirm,
-		SmsProvider:            config.Sms.Provider,
-		SAMLEnabled:            config.SAML.Enabled,
-		PasskeysEnabled:        config.Passkey.Enabled,
-		SCIMSAMLLinkingVersion: 2,
-		SCIMSAMLAccountRole:    config.JWT.DefaultGroupName,
+		DisableSignup:               config.DisableSignup,
+		MailerAutoconfirm:           config.Mailer.Autoconfirm,
+		PhoneAutoconfirm:            config.Sms.Autoconfirm,
+		SmsProvider:                 config.Sms.Provider,
+		SAMLEnabled:                 config.SAML.Enabled,
+		PasskeysEnabled:             config.Passkey.Enabled,
+		SCIMSAMLLinkingVersion:      2,
+		SCIMLoginEmailChangeVersion: 1,
+		SCIMSAMLAccountRole:         config.JWT.DefaultGroupName,
 	})
 }

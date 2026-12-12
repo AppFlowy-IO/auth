@@ -12,7 +12,7 @@ begin
        or p_new !~ '^[^@[:space:]]+@[^@[:space:]]+$'
        or coalesce(cardinality(p_resources), 0) not between 1 and 64
        or array_position(p_resources, null) is not null
-       or coalesce(p_role, '') = '' then
+       or p_role is null or p_role in ('admin', 'service_role', 'supabase_admin') then
         raise exception using errcode = '22023', message = 'Invalid SCIM email change';
     end if;
 
@@ -45,7 +45,8 @@ begin
     end if;
 
     if exists (select from {{ index .Options "Namespace" }}.users
-               where lower(email) in (p_old, p_new) and id <> p_user)
+               where instance_id = '00000000-0000-0000-0000-000000000000'::uuid
+                 and lower(email) in (p_old, p_new) and id <> p_user)
        or exists (select from {{ index .Options "Namespace" }}.identities
                   where email in (p_old, p_new) and user_id <> p_user) then
         raise exception using errcode = '23505', message = 'SCIM email already in use';
@@ -54,7 +55,7 @@ begin
     -- Never edit an external provider's subject or claims. Reject independent
     -- login methods that would continue to identify this account by the old address.
     if exists (select from {{ index .Options "Namespace" }}.identities i
-               where i.user_id = p_user and i.provider <> 'email'
+               where i.user_id = p_user and (i.provider <> 'email' or i.provider_id <> p_user::text)
                  and not exists (
                      select from {{ index .Options "Namespace" }}.sso_scim_connections c
                      join {{ index .Options "Namespace" }}.sso_scim_users b using (connection_id)
@@ -85,6 +86,8 @@ begin
            email_change_confirm_status = 0, email_change_sent_at = null
      where id = p_user;
     -- A link issued to the former mailbox must not authorize a later change.
+    delete from {{ index .Options "Namespace" }}.refresh_tokens where user_id = p_user::text;
+    delete from {{ index .Options "Namespace" }}.flow_state where user_id = p_user;
     delete from {{ index .Options "Namespace" }}.one_time_tokens where user_id = p_user;
     delete from {{ index .Options "Namespace" }}.sessions where user_id = p_user;
 end;
