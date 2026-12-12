@@ -116,3 +116,19 @@ func TestSCIMRenameRejectsIndependentIdentity(t *testing.T) {
 	require.Error(t, f.renameEmail(f.db, newSCIMEmail))
 	f.checkEmail(f.user.GetEmail())
 }
+
+func TestSCIMRenameFencesStaleLocalEmailEdits(t *testing.T) {
+	f := newSCIMSAMLFixture(t, true)
+	current, err := f.user.LockCurrentEmail(f.db)
+	require.NoError(t, err)
+	require.True(t, current)
+	require.NoError(t, f.renameEmail(f.db, newSCIMEmail))
+	current, err = f.user.LockCurrentEmail(f.db)
+	require.NoError(t, err)
+	require.False(t, current)
+	refreshed, err := FindUserByID(f.db, f.user.ID)
+	require.NoError(t, err)
+	current, err = refreshed.LockCurrentEmail(f.db)
+	require.NoError(t, err)
+	require.True(t, current)
+}
