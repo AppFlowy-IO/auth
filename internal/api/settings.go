@@ -48,6 +48,8 @@ type Settings struct {
 	SCIMSAMLAccountRole string `json:"scim_saml_account_role"`
 	// Independent of SAML linking so rolling upgrades can keep serving old peers.
 	SCIMLoginEmailChangeVersion int `json:"scim_login_email_change_version"`
+	// Cloud must verify GoTrue support before enabling a managed domain.
+	ManagedDomainPolicyVersion int `json:"managed_domain_policy_version"`
 }
 
 func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
@@ -89,6 +91,7 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 		SAMLEnabled:                 config.SAML.Enabled,
 		PasskeysEnabled:             config.Passkey.Enabled,
 		SCIMSAMLLinkingVersion:      2,
+		ManagedDomainPolicyVersion:  1,
 		SCIMLoginEmailChangeVersion: 1,
 		SCIMSAMLAccountRole:         config.JWT.DefaultGroupName,
 	})

@@ -325,6 +325,9 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 		token, terr = a.issueRefreshToken(r, w.Header(), tx, user, models.SSOSAML, grantParams)
 
 		if terr != nil {
+			if httpErr, ok := terr.(*apierrors.HTTPError); ok && httpErr.HTTPStatus == http.StatusForbidden {
+				return httpErr
+			}
 			return apierrors.NewInternalServerError("Unable to issue refresh token from SAML Assertion").WithInternalError(terr)
 		}
 

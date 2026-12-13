@@ -154,5 +154,15 @@ func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, erro
 		// Also store in shared context for cross-package access (e.g., oauthserver package)
 		ctx = shared.WithSession(ctx, session)
 	}
+
+	policy, err := models.CheckManagedSession(db, user.ID, session)
+	if err != nil {
+		return nil, apierrors.NewInternalServerError("Unable to verify session policy").WithInternalError(err)
+	}
+	now := a.Now()
+	if !policy.Allowed || (policy.ExpiresAt != nil && !now.Before(*policy.ExpiresAt)) ||
+		(session != nil && session.NotAfter != nil && !now.Before(*session.NotAfter)) {
+		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeSessionExpired, "Session ended. Sign in again.")
+	}
 	return ctx, nil
 }

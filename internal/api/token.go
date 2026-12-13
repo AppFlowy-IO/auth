@@ -420,7 +420,7 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 	return &tokens.AccessTokenResponse{
 		Token:        tokenString,
 		TokenType:    "bearer",
-		ExpiresIn:    config.JWT.Exp,
+		ExpiresIn:    a.tokenService.AccessTokenLifetime(expiresAt),
 		ExpiresAt:    expiresAt,
 		RefreshToken: issuedRefreshToken,
 		User:         user,

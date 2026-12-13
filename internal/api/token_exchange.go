@@ -242,6 +242,13 @@ func (a *API) issueExchangeToken(r *http.Request, tx *storage.Connection, user *
 	if err != nil {
 		return nil, err
 	}
+	policy, err := models.ApplyManagedSessionPolicy(tx, user.ID, session)
+	if err != nil {
+		return nil, err
+	}
+	if !policy.Allowed {
+		return nil, apierrors.NewOAuthError("invalid_grant", "Delegation is unavailable for this account")
+	}
 	if session.NotAfter.Before(expiry) {
 		expiry = *session.NotAfter
 	}

@@ -48,6 +48,7 @@ const (
 	ErrorCodeMFAVerificationRejected           ErrorCode = "mfa_verification_rejected"
 	ErrorCodeInsufficientAAL                   ErrorCode = "insufficient_aal"
 	ErrorCodeCaptchaFailed                     ErrorCode = "captcha_failed"
+	ErrorCodeSAMLSSORequired                   ErrorCode = "saml_sso_required"
 	ErrorCodeSAMLProviderDisabled              ErrorCode = "saml_provider_disabled"
 	ErrorCodeManualLinkingDisabled             ErrorCode = "manual_linking_disabled"
 	ErrorCodeSMSSendFailed                     ErrorCode = "sms_send_failed"

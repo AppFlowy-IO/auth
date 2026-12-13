@@ -62,7 +62,7 @@ func (a *API) SingleSignOn(w http.ResponseWriter, r *http.Request) error {
 			return apierrors.NewInternalServerError("Unable to find SSO provider by ID").WithInternalError(err)
 		}
 	} else {
-		ssoProvider, err = models.FindSSOProviderByDomain(db, params.Domain)
+		ssoProvider, err = models.FindSignInProviderByDomain(db, params.Domain)
 		if models.IsNotFoundError(err) {
 			return apierrors.NewNotFoundError(apierrors.ErrorCodeSSOProviderNotFound, "No SSO provider assigned for this domain")
 		} else if err != nil {

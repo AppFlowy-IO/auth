@@ -41,12 +41,17 @@ go test -v -run 'TestUser/TestUserAuthInfo' ./internal/api
 # Test IsNonDefaultPassword field
 go test -v -run 'TestUser/(TestIsNonDefaultPassword|TestUserAuthInfoStruct)' ./internal/models
 
+# Test managed domains, SAML, session expiry and provider removal
+go test -race -count=1 -v -run '^Test(ManagedDomainDelegation|SSO|Settings_DefaultProviders)$/^TestManagedDomain' ./internal/api
+
 # Test delegated Entra exchange, including signing key rotation
 go test -count=1 -v -run '^TestTokenExchange' ./internal/api
 
 # Test what a verified recovery and an email change do to the flag
 go test -v -run 'TestVerify/(TestPasswordRecoveryResets|TestEmailChangeKeeps)' ./internal/api
 ```
+
+Managed-domain tests temporarily install stand-ins for three Cloud SQL functions in the disposable database. Use a fresh fixture from `hack/init_postgres.sql`. The production GoTrue role only needs permission to execute the Cloud functions.
 
 ### Run the full user and verification suites
 
