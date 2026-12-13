@@ -44,6 +44,26 @@ func installManagedDomainFixture(t *testing.T, db *storage.Connection) {
 		"DROP FUNCTION public.af_managed_provider_in_use(uuid)")
 }
 
+func (ts *SSOTestSuite) TestManagedDomainContractUpgrade() {
+	t, db := ts.T(), ts.API.db
+	_, user := ts.createLegacySAMLUser()
+
+	// A standalone database has no managed-domain contract. It must not
+	// apply additional policy deadlines to existing SAML sessions.
+	deadline := time.Now().Add(time.Minute)
+	session := &models.Session{UserID: user.ID, NotAfter: &deadline}
+	policy, err := models.CheckManagedSession(db, user.ID, session)
+	require.NoError(t, err)
+	require.True(t, policy.Allowed)
+	require.Nil(t, policy.ExpiresAt)
+
+	// An incomplete installation must not be mistaken for a standalone one.
+	require.NoError(t, db.RawQuery("CREATE TABLE public.af_managed_domain (domain text)").Exec())
+	t.Cleanup(func() { require.NoError(t, db.RawQuery("DROP TABLE public.af_managed_domain").Exec()) })
+	_, err = models.CheckManagedSession(db, user.ID, session)
+	require.ErrorContains(t, err, "incomplete managed domain policy")
+}
+
 func (ts *SSOTestSuite) TestManagedDomainSessionPolicy() {
 	t, db := ts.T(), ts.API.db
 	f := ts.provisionSCIMSAMLUser()

@@ -159,9 +159,7 @@ func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, erro
 	if err != nil {
 		return nil, apierrors.NewInternalServerError("Unable to verify session policy").WithInternalError(err)
 	}
-	now := a.Now()
-	if !policy.Allowed || (policy.ExpiresAt != nil && !now.Before(*policy.ExpiresAt)) ||
-		(session != nil && session.NotAfter != nil && !now.Before(*session.NotAfter)) {
+	if !policy.Allowed || (policy.ExpiresAt != nil && !a.Now().Before(*policy.ExpiresAt)) {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeSessionExpired, "Session ended. Sign in again.")
 	}
 	return ctx, nil

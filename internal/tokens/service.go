@@ -704,8 +704,8 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 	}
 	issuedAt := s.now().UTC()
 	expiresAt := issuedAt.Add(time.Second * time.Duration(config.JWT.Exp))
-	if session.NotAfter != nil && session.NotAfter.Before(expiresAt) {
-		expiresAt = *session.NotAfter
+	if policy.ExpiresAt != nil && policy.ExpiresAt.Before(expiresAt) {
+		expiresAt = *policy.ExpiresAt
 		if expiresAt.Unix() <= issuedAt.Unix() {
 			return "", 0, apierrors.NewBadRequestError(apierrors.ErrorCodeSessionExpired, "Session expired. Sign in again.")
 		}
@@ -761,7 +761,7 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 			return "", 0, err
 		}
 		custom := jwt.MapClaims(output.Claims)
-		if session.NotAfter != nil {
+		if policy.ExpiresAt != nil {
 			// Hooks may shorten a token but must not outlive the session.
 			expiry, err := custom.GetExpirationTime()
 			if err != nil || expiry == nil {
