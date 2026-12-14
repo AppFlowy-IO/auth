@@ -438,6 +438,11 @@ func (a *API) adminSSOProvidersUpdate(w http.ResponseWriter, r *http.Request) er
 				return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed,
 					"SCIM-required sign-in cannot be changed back to just-in-time provisioning")
 			}
+			if current.IsEnabled() && !provider.IsEnabled() {
+				if terr := checkManagedProviderRemoval(tx, provider.ID); terr != nil {
+					return terr
+				}
+			}
 			provider.SCIMRequired = provider.SCIMRequired || current.SCIMRequired
 			if terr := tx.Eager().Update(provider); terr != nil {
 				return terr
@@ -461,11 +466,27 @@ func (a *API) adminSSOProvidersUpdate(w http.ResponseWriter, r *http.Request) er
 
 			return tx.Eager().Load(provider)
 		}); err != nil {
+			if httpErr, ok := err.(*apierrors.HTTPError); ok && httpErr.HTTPStatus == http.StatusConflict {
+				return httpErr
+			}
 			return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeConflict, "Updating SSO provider failed, likely due to a conflict. Try again?").WithInternalError(err)
 		}
 	}
 
 	return sendJSON(w, http.StatusOK, provider)
+}
+
+// Check under the provider lock so a new policy cannot start relying on it
+// between validation and the change.
+func checkManagedProviderRemoval(tx *storage.Connection, id uuid.UUID) error {
+	inUse, err := models.ManagedProviderInUse(tx, id)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return apierrors.NewConflictError("Remove this SAML provider from managed domains before disabling or deleting it")
+	}
+	return nil
 }
 
 // adminSSOProvidersDelete deletes a SAML identity provider.
@@ -476,6 +497,13 @@ func (a *API) adminSSOProvidersDelete(w http.ResponseWriter, r *http.Request) er
 	provider := getSSOProvider(ctx)
 
 	if err := db.Transaction(func(tx *storage.Connection) error {
+		var current models.SSOProvider
+		if err := tx.RawQuery("SELECT * FROM sso_providers WHERE id = ? FOR UPDATE", provider.ID).First(&current); err != nil {
+			return err
+		}
+		if err := checkManagedProviderRemoval(tx, provider.ID); err != nil {
+			return err
+		}
 		return tx.Eager().Destroy(provider)
 	}); err != nil {
 		return err

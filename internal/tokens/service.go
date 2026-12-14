@@ -3,6 +3,7 @@ package tokens
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	mathRand "math/rand"
@@ -631,7 +632,7 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 			newTokenResponse = &AccessTokenResponse{
 				Token:        tokenString,
 				TokenType:    "bearer",
-				ExpiresIn:    config.JWT.Exp,
+				ExpiresIn:    s.AccessTokenLifetime(expiresAt),
 				ExpiresAt:    expiresAt,
 				RefreshToken: issuedToken,
 				User:         user,
@@ -655,6 +656,21 @@ func (s *Service) RefreshTokenGrant(ctx context.Context, db *storage.Connection,
 	}
 
 	return nil, apierrors.NewConflictError("Too many concurrent token refresh requests on the same session or refresh token")
+}
+
+// AccessTokenLifetime reports the actual token lifetime for timeboxed sessions.
+func (s *Service) AccessTokenLifetime(expiresAt int64) int {
+	return max(0, min(s.config.JWT.Exp, int(expiresAt-s.now().Unix())))
+}
+
+// ManagedSessionError distinguishes a retryable policy change from a broken
+// installation. Neither error means the client should discard its session.
+func ManagedSessionError(err error) *apierrors.HTTPError {
+	if errors.Is(err, models.ErrManagedSessionBusy) {
+		return apierrors.NewHTTPError(http.StatusServiceUnavailable, apierrors.ErrorCodeUnexpectedFailure,
+			"Session policy is being updated. Retry this request.").WithInternalError(err)
+	}
+	return apierrors.NewInternalServerError("Unable to verify session policy").WithInternalError(err)
 }
 
 // GenerateAccessToken generates an access token using shared logic
@@ -684,8 +700,29 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 		}
 	}
 
+	// Provenance has been saved for both direct and PKCE SAML grants. Keep
+	// the policy check inside the issuing transaction so a denied grant or
+	// refresh cannot leave a session or a rotated refresh token behind.
+	policy, terr := models.ApplyManagedSessionPolicy(tx, params.User.ID, session)
+	if terr != nil {
+		return "", 0, ManagedSessionError(terr)
+	}
 	issuedAt := s.now().UTC()
+	expired := policy.ExpiresAt != nil && policy.ExpiresAt.Unix() <= issuedAt.Unix()
+	if params.AuthenticationMethod == models.TokenRefresh && (!policy.Allowed || expired) {
+		// Older clients distinguish terminal refresh errors by this message.
+		return "", 0, apierrors.NewBadRequestError(apierrors.ErrorCodeSessionExpired, "Invalid Refresh Token: Session Expired")
+	}
+	if expired {
+		return "", 0, apierrors.NewBadRequestError(apierrors.ErrorCodeSessionExpired, "Session expired. Sign in again.")
+	}
+	if !policy.Allowed {
+		return "", 0, apierrors.NewForbiddenError(apierrors.ErrorCodeSAMLSSORequired, "Sign in through your organization's SAML provider.")
+	}
 	expiresAt := issuedAt.Add(time.Second * time.Duration(config.JWT.Exp))
+	if policy.ExpiresAt != nil && policy.ExpiresAt.Before(expiresAt) {
+		expiresAt = *policy.ExpiresAt
+	}
 	var clientID string
 	if params.ClientID != nil && *params.ClientID != uuid.Nil {
 		clientID = params.ClientID.String()
@@ -736,7 +773,19 @@ func (s *Service) GenerateAccessToken(r *http.Request, tx *storage.Connection, p
 		if err := validateTokenClaims(output.Claims); err != nil {
 			return "", 0, err
 		}
-		gotrueClaims = jwt.MapClaims(output.Claims)
+		custom := jwt.MapClaims(output.Claims)
+		if policy.ExpiresAt != nil {
+			// Hooks may shorten a token but must not outlive the session.
+			expiry, err := custom.GetExpirationTime()
+			if err != nil || expiry == nil {
+				return "", 0, apierrors.NewInternalServerError("Access token hook returned an invalid expiration")
+			}
+			if expiry.Time.Before(expiresAt) {
+				expiresAt = expiry.Time
+			}
+			custom["exp"] = expiresAt.Unix()
+		}
+		gotrueClaims = custom
 	}
 
 	signed, err := SignJWT(&config.JWT, gotrueClaims)
@@ -963,7 +1012,7 @@ func (s *Service) IssueRefreshToken(r *http.Request, responseHeaders http.Header
 	return &AccessTokenResponse{
 		Token:        tokenString,
 		TokenType:    "bearer",
-		ExpiresIn:    config.JWT.Exp,
+		ExpiresIn:    s.AccessTokenLifetime(expiresAt),
 		ExpiresAt:    expiresAt,
 		RefreshToken: refreshToken,
 		User:         user,

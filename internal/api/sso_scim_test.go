@@ -196,9 +196,10 @@ func (ts *SSOTestSuite) TestSCIMSAMLAdminCannotAccidentallyRestoreJIT() {
 	require.Equal(t, f.provider.ID, provider.ID)
 }
 
-func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
+const signedSAMLVerifier = "signed-saml-acs-pkce-verifier-for-this-isolated-auth-test"
+
+func (ts *SSOTestSuite) signedSAMLPKCE(f apiSCIMSAMLFixture, callback string, notAfter *time.Time) func(bool) *httptest.ResponseRecorder {
 	t := ts.T()
-	f := ts.provisionSCIMSAMLUser()
 	metadataURL, err := url.Parse(f.provider.SAMLProvider.EntityID)
 	require.NoError(t, err)
 	ssoURL, err := url.Parse("https://idp.example.test/sso")
@@ -211,12 +212,11 @@ func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
 	f.provider.SAMLProvider.MetadataXML = string(metadata)
 	require.NoError(t, ts.API.db.UpdateOnly(&f.provider.SAMLProvider, "metadata_xml"))
 	sp := ts.API.getSAMLServiceProvider(idp.Metadata(), false)
-	verifier := "signed-saml-acs-pkce-verifier-for-this-isolated-auth-test"
-	digest := sha256.Sum256([]byte(verifier))
-	assertion := func(tamper bool) *httptest.ResponseRecorder {
+	digest := sha256.Sum256([]byte(signedSAMLVerifier))
+	return func(tamper bool) *httptest.ResponseRecorder {
 		var input bytes.Buffer
 		require.NoError(t, json.NewEncoder(&input).Encode(map[string]interface{}{
-			"provider_id": f.provider.ID.String(), "redirect_to": ts.Config.SiteURL, "skip_http_redirect": true,
+			"provider_id": f.provider.ID.String(), "redirect_to": callback, "skip_http_redirect": true,
 			"code_challenge": base64.RawURLEncoding.EncodeToString(digest[:]), "code_challenge_method": "s256",
 		}))
 		start := httptest.NewRequest(http.MethodPost, "/sso", &input)
@@ -239,6 +239,7 @@ func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
 			NameID: "okta-person-1", NameIDFormat: string(saml.PersistentNameIDFormat), UserEmail: f.user.GetEmail(),
 			CustomAttributes: []saml.Attribute{{Name: "email", Values: []saml.AttributeValue{{Value: f.user.GetEmail()}}}},
 		}))
+		idpRequest.Assertion.AuthnStatements[0].SessionNotOnOrAfter = notAfter
 		require.NoError(t, idpRequest.MakeResponse())
 		document := etree.NewDocument()
 		document.SetRoot(idpRequest.ResponseEl)
@@ -254,6 +255,12 @@ func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
 		ts.API.handler.ServeHTTP(w, acs)
 		return w
 	}
+}
+
+func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
+	t := ts.T()
+	f := ts.provisionSCIMSAMLUser()
+	assertion := ts.signedSAMLPKCE(f, ts.Config.SiteURL, nil)
 	for attempt := 0; attempt < 2; attempt++ {
 		acs := assertion(false)
 		require.Equal(t, http.StatusFound, acs.Code, acs.Body.String()+acs.Header().Get("Location"))
@@ -266,7 +273,7 @@ func (ts *SSOTestSuite) TestSCIMSAMLSignedACSUsesProvisionedIdentity() {
 		require.NoError(t, err)
 		require.Equal(t, "sso:"+f.provider.ID.String(), flow.ProviderType)
 		require.Equal(t, f.user.ID, *flow.UserID)
-		exchanged := ts.scimTokenRequest("pkce", map[string]string{"auth_code": code, "code_verifier": verifier})
+		exchanged := ts.scimTokenRequest("pkce", map[string]string{"auth_code": code, "code_verifier": signedSAMLVerifier})
 		require.Equal(t, http.StatusOK, exchanged.Code, exchanged.Body.String())
 		var session AccessTokenResponse
 		require.NoError(t, json.Unmarshal(exchanged.Body.Bytes(), &session))

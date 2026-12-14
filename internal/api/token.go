@@ -269,6 +269,7 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 				return samlProvisioningError(models.ErrSAMLIdentityConflict)
 			}
 			grantParams.SAMLProviderID = &id
+			grantParams.SessionNotAfter = flowState.SAMLSessionNotAfter
 		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
 			"provider_type": flowState.ProviderType,
@@ -420,7 +421,7 @@ func (a *API) updateMFASessionAndClaims(r *http.Request, tx *storage.Connection,
 	return &tokens.AccessTokenResponse{
 		Token:        tokenString,
 		TokenType:    "bearer",
-		ExpiresIn:    config.JWT.Exp,
+		ExpiresIn:    a.tokenService.AccessTokenLifetime(expiresAt),
 		ExpiresAt:    expiresAt,
 		RefreshToken: issuedRefreshToken,
 		User:         user,

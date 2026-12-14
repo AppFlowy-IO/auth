@@ -10,6 +10,7 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/supabase/auth/internal/api/apierrors"
+	"github.com/supabase/auth/internal/models"
 	"github.com/supabase/auth/internal/observability"
 	"github.com/supabase/auth/internal/utilities"
 )
@@ -136,6 +137,9 @@ func HandleResponseError(err error, w http.ResponseWriter, r *http.Request) {
 		}
 
 	case *HTTPError:
+		if errors.Is(e.InternalError, models.ErrManagedSessionBusy) {
+			w.Header().Set("Retry-After", "1")
+		}
 		switch {
 		case e.HTTPStatus >= http.StatusInternalServerError:
 			e.ErrorID = errorID

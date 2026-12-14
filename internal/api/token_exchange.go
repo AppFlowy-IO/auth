@@ -175,6 +175,10 @@ func (a *API) exchangeAccessToken(w http.ResponseWriter, r *http.Request) error 
 		response, err = a.issueExchangeToken(r.WithContext(ctx), tx, user, client.ID, registration.Audience, scope, subject.Expiry)
 		return err
 	})
+	if errors.Is(err, models.ErrManagedSessionBusy) {
+		w.Header().Set("Retry-After", "1")
+		return sendJSON(w, http.StatusServiceUnavailable, apierrors.NewOAuthError("temporarily_unavailable", "Session policy is being updated"))
+	}
 	if err != nil {
 		return err
 	}
@@ -241,6 +245,13 @@ func (a *API) issueExchangeToken(r *http.Request, tx *storage.Connection, user *
 	session, err := models.GrantExchangeSession(tx, user.ID, client, scope, now, expiry, a.config.Sessions.Timebox)
 	if err != nil {
 		return nil, err
+	}
+	policy, err := models.ApplyManagedSessionPolicy(tx, user.ID, session)
+	if err != nil {
+		return nil, err
+	}
+	if !policy.Allowed {
+		return nil, apierrors.NewOAuthError("invalid_grant", "Delegation is unavailable for this account")
 	}
 	if session.NotAfter.Before(expiry) {
 		expiry = *session.NotAfter

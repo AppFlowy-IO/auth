@@ -28,6 +28,7 @@ func TestSettings_DefaultProviders(t *testing.T) {
 		"deployment preflight must distinguish a capable binary from a database-only upgrade")
 
 	require.Equal(t, 1, resp.SCIMLoginEmailChangeVersion)
+	require.Equal(t, 1, resp.ManagedDomainPolicyVersion)
 	p := resp.ExternalProviders
 
 	require.False(t, p.Phone)

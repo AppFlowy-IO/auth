@@ -14,6 +14,7 @@ import (
 	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/models"
 	"github.com/supabase/auth/internal/storage"
+	"github.com/supabase/auth/internal/tokens"
 )
 
 // requireAuthentication checks incoming requests for tokens presented using the Authorization header
@@ -153,6 +154,14 @@ func (a *API) maybeLoadUserOrSession(ctx context.Context) (context.Context, erro
 		ctx = withSession(ctx, session)
 		// Also store in shared context for cross-package access (e.g., oauthserver package)
 		ctx = shared.WithSession(ctx, session)
+	}
+
+	policy, err := models.CheckManagedSession(db, user.ID, session)
+	if err != nil {
+		return nil, tokens.ManagedSessionError(err)
+	}
+	if !policy.Allowed || (policy.ExpiresAt != nil && !a.Now().Before(*policy.ExpiresAt)) {
+		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeSessionExpired, "Session ended. Sign in again.")
 	}
 	return ctx, nil
 }

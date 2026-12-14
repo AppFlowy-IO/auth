@@ -14,6 +14,7 @@ import (
 	"github.com/supabase/auth/internal/metering"
 	"github.com/supabase/auth/internal/models"
 	"github.com/supabase/auth/internal/storage"
+	"github.com/supabase/auth/internal/tokens"
 )
 
 // SignupParams are the parameters the Signup endpoint accepts
@@ -188,6 +189,17 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
+	var token *AccessTokenResponse
+	initialLogin := func(tx *storage.Connection) error {
+		if err := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
+			"provider": params.Provider,
+		}); err != nil {
+			return err
+		}
+		var err error
+		token, err = a.issueRefreshToken(r, w.Header(), tx, user, models.PasswordGrant, grantParams)
+		return err
+	}
 	err = db.Transaction(func(tx *storage.Connection) error {
 		var terr error
 		if user != nil {
@@ -274,6 +286,18 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 
+		// Keep the legacy commit before login (including custom token hooks)
+		// unless Cloud requires a session to evaluate this account. In that
+		// case a rejected grant must also roll back the auto-confirmed signup.
+		if user.IsConfirmed() || user.IsPhoneConfirmed() {
+			policy, err := models.CheckManagedSession(tx, user.ID, nil)
+			if err != nil {
+				return tokens.ManagedSessionError(err)
+			}
+			if !policy.Allowed {
+				return initialLogin(tx)
+			}
+		}
 		return nil
 	})
 
@@ -302,25 +326,11 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	// handles case where Mailer.Autoconfirm is true or Phone.Autoconfirm is true
 	if user.IsConfirmed() || user.IsPhoneConfirmed() {
-		var token *AccessTokenResponse
-		err = db.Transaction(func(tx *storage.Connection) error {
-			var terr error
-			if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
-				"provider": params.Provider,
-			}); terr != nil {
-				return terr
+		if token == nil {
+			if err := db.Transaction(initialLogin); err != nil {
+				return err
 			}
-			token, terr = a.issueRefreshToken(r, w.Header(), tx, user, models.PasswordGrant, grantParams)
-
-			if terr != nil {
-				return terr
-			}
-			return nil
-		})
-		if err != nil {
-			return err
 		}
 		metering.RecordLogin(metering.LoginTypePassword, user.ID, &metering.LoginData{
 			Provider: params.Provider,

@@ -232,6 +232,11 @@ func (a *API) internalExternalProviderCallback(w http.ResponseWriter, r *http.Re
 		} else {
 			// Implicit flow: issue tokens directly
 			token, terr = a.issueRefreshToken(r, w.Header(), tx, user, models.OAuth, grantParams)
+			// Preserve policy denials and retryable failures for the OAuth redirect.
+			if e, ok := terr.(*HTTPError); ok && (e.ErrorCode == apierrors.ErrorCodeSAMLSSORequired ||
+				e.ErrorCode == apierrors.ErrorCodeSessionExpired || e.HTTPStatus == http.StatusServiceUnavailable) {
+				return e
+			}
 			if terr == nil && flowState != nil {
 				terr = tx.Destroy(flowState)
 			}
