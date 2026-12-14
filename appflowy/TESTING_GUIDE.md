@@ -42,7 +42,7 @@ go test -v -run 'TestUser/TestUserAuthInfo' ./internal/api
 go test -v -run 'TestUser/(TestIsNonDefaultPassword|TestUserAuthInfoStruct)' ./internal/models
 
 # Test managed domains, SAML, session expiry and provider removal
-go test -race -count=1 -v -run '^Test(ManagedDomainDelegation|SSO|Settings_DefaultProviders)$/^TestManagedDomain' ./internal/api
+go test -race -count=1 -v -run '^Test(ManagedDomainDelegation|SSO|Signup|External|Settings_DefaultProviders)$/^TestManagedDomain' ./internal/api
 
 # Test delegated Entra exchange, including signing key rotation
 go test -count=1 -v -run '^TestTokenExchange' ./internal/api
@@ -50,6 +50,8 @@ go test -count=1 -v -run '^TestTokenExchange' ./internal/api
 # Test what a verified recovery and an email change do to the flag
 go test -v -run 'TestVerify/(TestPasswordRecoveryResets|TestEmailChangeKeeps)' ./internal/api
 ```
+
+Run the GoTrue migrations first. The nullable `auth.flow_state.saml_session_not_after` column carries the SAML deadline across PKCE exchanges. Older codes have no stored deadline and keep their previous behavior. A fresh sign-in records any deadline supplied by the provider.
 
 Managed-domain tests temporarily install stand-ins for three Cloud SQL functions in the disposable database. Use a fresh fixture from `hack/init_postgres.sql`. The production GoTrue role only needs permission to execute the Cloud functions.
 

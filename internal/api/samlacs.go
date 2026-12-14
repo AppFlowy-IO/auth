@@ -46,21 +46,29 @@ func IsSAMLMetadataStale(idpMetadata *saml.EntityDescriptor, samlProvider models
 }
 
 func (a *API) SamlAcs(w http.ResponseWriter, r *http.Request) error {
-	if err := a.handleSamlAcs(w, r); err != nil {
-		u, uerr := url.Parse(a.config.SiteURL)
+	var callback string
+	if err := a.handleSamlAcs(w, r, &callback); err != nil {
+		// A web client may use a different callback than the default mobile app.
+		// Only a live, server-stored relay can select a web error destination.
+		u, uerr := url.Parse(callback)
+		if uerr != nil || (u.Scheme != "https" && u.Scheme != "http") ||
+			u.Hostname() == "" || !utilities.IsRedirectURLValid(a.config, callback) {
+			u, uerr = url.Parse(a.config.SiteURL)
+		}
 		if uerr != nil {
-			return apierrors.NewInternalServerError("site url is improperly formattted").WithInternalError(err)
+			return apierrors.NewInternalServerError("site url is improperly formatted").WithInternalError(uerr)
 		}
 
 		q := getErrorQueryString(err, utilities.GetRequestID(r.Context()), observability.GetLogEntry(r).Entry, u.Query())
+		q.Del("code")
 		u.RawQuery = q.Encode()
-		http.Redirect(w, r, u.String(), http.StatusSeeOther)
+		http.Redirect(w, r, u.String(), http.StatusSeeOther) // #nosec G710
 	}
 	return nil
 }
 
 // handleSamlAcs implements the main Assertion Consumer Service endpoint behavior.
-func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
+func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request, callback *string) error {
 	ctx := r.Context()
 
 	db := a.db.WithContext(ctx)
@@ -94,6 +102,8 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 
 			return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeSAMLRelayStateExpired, "SAML RelayState has expired. Try logging in again?")
 		}
+
+		*callback = relayState.RedirectTo
 
 		// TODO: add abuse detection to bind the RelayState UUID with a
 		// HTTP-Only cookie
@@ -202,10 +212,10 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 	serviceProvider := a.getSAMLServiceProvider(idpMetadata, initiatedBy == "idp")
 	spAssertion, err := serviceProvider.ParseResponse(r, requestIds)
 	if err != nil {
+		// Do not include the assertion itself in the browser's redirect URL.
 		if ire, ok := err.(*saml.InvalidResponseError); ok {
-			return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "SAML Assertion is not valid %s", ire.Response).WithInternalError(ire.PrivateErr)
+			err = ire.PrivateErr
 		}
-
 		return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "SAML Assertion is not valid").WithInternalError(err)
 	}
 
@@ -314,9 +324,11 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 		createdUser = decision == models.CreateAccount
 
 		if flowState != nil && flowState.IsPKCE() {
-			// PKCE flow: update flow state with user ID
+			// The code exchange creates a separate session, possibly on a
+			// different instance. It must inherit the same absolute IdP limit.
 			flowState.UserID = &(user.ID)
 			flowState.ProviderType = providerType
+			flowState.SAMLSessionNotAfter = grantParams.SessionNotAfter
 			if terr := tx.Update(flowState); terr != nil {
 				return terr
 			}
@@ -325,7 +337,8 @@ func (a *API) handleSamlAcs(w http.ResponseWriter, r *http.Request) error {
 		token, terr = a.issueRefreshToken(r, w.Header(), tx, user, models.SSOSAML, grantParams)
 
 		if terr != nil {
-			if httpErr, ok := terr.(*apierrors.HTTPError); ok && httpErr.HTTPStatus == http.StatusForbidden {
+			if httpErr, ok := terr.(*apierrors.HTTPError); ok &&
+				(httpErr.HTTPStatus < http.StatusInternalServerError || httpErr.HTTPStatus == http.StatusServiceUnavailable) {
 				return httpErr
 			}
 			return apierrors.NewInternalServerError("Unable to issue refresh token from SAML Assertion").WithInternalError(terr)

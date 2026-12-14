@@ -269,6 +269,7 @@ func (a *API) PKCE(ctx context.Context, w http.ResponseWriter, r *http.Request) 
 				return samlProvisioningError(models.ErrSAMLIdentityConflict)
 			}
 			grantParams.SAMLProviderID = &id
+			grantParams.SessionNotAfter = flowState.SAMLSessionNotAfter
 		}
 		if terr := models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.LoginAction, "", map[string]interface{}{
 			"provider_type": flowState.ProviderType,

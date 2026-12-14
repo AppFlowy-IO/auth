@@ -175,6 +175,10 @@ func (a *API) exchangeAccessToken(w http.ResponseWriter, r *http.Request) error 
 		response, err = a.issueExchangeToken(r.WithContext(ctx), tx, user, client.ID, registration.Audience, scope, subject.Expiry)
 		return err
 	})
+	if errors.Is(err, models.ErrManagedSessionBusy) {
+		w.Header().Set("Retry-After", "1")
+		return sendJSON(w, http.StatusServiceUnavailable, apierrors.NewOAuthError("temporarily_unavailable", "Session policy is being updated"))
+	}
 	if err != nil {
 		return err
 	}

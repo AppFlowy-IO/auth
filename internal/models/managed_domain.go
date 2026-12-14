@@ -35,6 +35,10 @@ type ManagedSessionPolicy struct {
 	ExpiresAt *time.Time `db:"expires_at"`
 }
 
+// ErrManagedSessionBusy indicates a concurrent policy change. The caller can
+// retry the grant after rolling back the transaction, including any rotation.
+var ErrManagedSessionBusy = errors.New("session policy is being updated")
+
 // CheckManagedSession consults the current verified-domain policy, using the
 // persisted authentication source rather than token or profile metadata. Issue
 // and refresh callers must use the transaction that writes the session.
@@ -56,6 +60,11 @@ func CheckManagedSession(tx *storage.Connection, userID uuid.UUID, session *Sess
 	var policy ManagedSessionPolicy
 	err = tx.RawQuery("SELECT allowed, expires_at FROM public.af_managed_session_policy(?::uuid, ?::uuid)",
 		userID, sessionID).First(&policy)
+	// Cloud uses FOR SHARE NOWAIT to avoid waiting while holding Auth locks.
+	var postgresError interface{ SQLState() string }
+	if errors.As(err, &postgresError) && postgresError.SQLState() == "55P03" {
+		return ManagedSessionPolicy{}, ErrManagedSessionBusy
+	}
 	return policy, err
 }
 
