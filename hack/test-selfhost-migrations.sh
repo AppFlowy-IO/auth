@@ -51,3 +51,40 @@ DO $$ BEGIN
     END IF;
 END $$;
 SQL
+
+# A database URL written for pgx v4, as deployments behind a transaction pooler have it, must
+# still migrate a fresh database. Its options are translated when the configuration is loaded;
+# passed on unchanged, PostgreSQL refuses the connection. Each option also selects how queries
+# are sent, and every migration has to work that way.
+url_without_query="${DATABASE_URL%%\?*}"
+query=''
+if [[ "$DATABASE_URL" == *\?* ]]; then
+    query="${DATABASE_URL#*\?}"
+fi
+count_migrations=(psql -X -v ON_ERROR_STOP=1 -Atc 'SELECT count(*) FROM auth.schema_migrations')
+expected=$("${count_migrations[@]}" "$DATABASE_URL")
+number=0
+for option in statement_cache_mode=describe prefer_simple_protocol=true \
+    min_read_buffer_size=8192 statement_cache_capacity=0; do
+    number=$((number + 1))
+    database="legacy_url_option_${number}"
+    psql -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE ${database}" "$DATABASE_URL"
+    fresh_url="${url_without_query%/*}/${database}${query:+?${query}}"
+    legacy_url="${url_without_query%/*}/${database}?${query:+${query}&}${option}"
+
+    if ! output=$(GOTRUE_DB_DATABASE_URL="$legacy_url" GOTRUE_DB_AUTO_CREATE_NAMESPACE=true \
+        ./auth migrate -c hack/test.env 2>&1); then
+        printf 'Migration failed with the database URL option %s:\n%s\n' "$option" "$output" >&2
+        exit 1
+    fi
+    if [[ "$output" != *"DEPRECATION NOTICE"*"${option%%=*}"* ]]; then
+        printf 'Expected a deprecation notice naming %s, got:\n%s\n' "${option%%=*}" "$output" >&2
+        exit 1
+    fi
+    applied=$("${count_migrations[@]}" "$fresh_url")
+    if [[ "$applied" != "$expected" ]]; then
+        printf 'Expected %s migrations with the database URL option %s, found %s\n' \
+            "$expected" "$option" "$applied" >&2
+        exit 1
+    fi
+done

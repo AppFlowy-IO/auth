@@ -19,6 +19,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/kelseyhightower/envconfig"
 	"github.com/lestrrat-go/jwx/v2/jwk"
+	"github.com/sirupsen/logrus"
 	"gopkg.in/gomail.v2"
 )
 
@@ -130,6 +131,17 @@ type DBConfiguration struct {
 
 func (c *DBConfiguration) Validate() error {
 	c.ConnPercentage = min(max(c.ConnPercentage, 0), 100)
+
+	// Every database connection (server, migrations, index worker) takes its
+	// URL from here, so pgx v4 options are translated once, before any of them.
+	translated, warning, err := translateLegacyDatabaseURLOptions(c.URL)
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		logrus.Warn(warning)
+	}
+	c.URL = translated
 	return nil
 }
 

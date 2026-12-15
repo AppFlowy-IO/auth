@@ -27,6 +27,13 @@ type SAMLConfiguration struct {
 	ExternalURL string `json:"external_url,omitempty" split_words:"true"`
 
 	RateLimitAssertion float64 `default:"15" split_words:"true"`
+
+	// AllowIDPInitiatedInResponseTo accepts a response to a sign-in started at
+	// the identity provider even when it carries an InResponseTo, which no
+	// request of this server can match. Some identity providers send one. It
+	// is off by default because it also lets a response to a sign-in started
+	// here be used again without its RelayState.
+	AllowIDPInitiatedInResponseTo bool `json:"allow_idp_initiated_in_response_to" split_words:"true"`
 }
 
 func (c *SAMLConfiguration) GoString() string { return c.String() }

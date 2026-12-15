@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewjam/saml"
 	"github.com/crewjam/saml/samlsp"
+	dsig "github.com/russellhaering/goxmldsig"
 )
 
 // getSAMLServiceProvider generates a new service provider object with the
@@ -50,6 +51,21 @@ func (a *API) getSAMLServiceProvider(identityProvider *saml.EntityDescriptor, id
 	})
 
 	provider.AuthnNameIDFormat = saml.PersistentNameIDFormat
+
+	// AuthnRequests are signed with RSA-SHA256. The library default moved from
+	// RSA-SHA1 to RSA-SHA256 between crewjam/saml v0.4.14 and v0.6.3; it is set
+	// explicitly so that a library upgrade cannot change what identity
+	// providers receive without anyone noticing.
+	provider.SignatureMethod = dsig.RSASHA256SignatureMethod
+
+	if idpInitiated && a.config.SAML.AllowIDPInitiatedInResponseTo {
+		// crewjam/saml v0.4.14 ignored InResponseTo on responses to sign-ins
+		// started at the identity provider; v0.6.3 refuses such a response
+		// when it carries one, unless this hook accepts it. No request of
+		// this server is pending for these responses, so there is nothing to
+		// match it against.
+		provider.ValidateRequestID = func(saml.Response, []string) error { return nil }
+	}
 
 	return &provider
 }

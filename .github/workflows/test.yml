@@ -53,6 +53,7 @@ jobs:
           unformatted=$(gofmt -l .)
           if [[ -n "$unformatted" ]]; then
             echo "$unformatted"
+            echo 'Make sure to run "gofmt -s -w ." before commit!'
             exit 1
           fi
       - name: Init Database

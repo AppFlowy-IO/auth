@@ -737,6 +737,9 @@ func (ts *SSOTestSuite) TestSingleSignOn() {
 			require.True(ts.T(), locationQuery.Has(param))
 		}
 
+		// AuthnRequests are signed with RSA-SHA256, see getSAMLServiceProvider.
+		require.Equal(ts.T(), "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", locationQuery.Get("SigAlg"))
+
 		for _, param := range samlQueryParams {
 			locationQuery.Del(param)
 		}
