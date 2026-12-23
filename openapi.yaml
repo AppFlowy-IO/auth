@@ -3159,6 +3159,14 @@ paths:
                     type: boolean
                     example: false
                     description: Whether new accounts can be created. (Valid for all providers.)
+                  signup_whitelist_hook:
+                    type: string
+                    enum: [disabled, wrong_target, configured]
+                    example: configured
+                    description: >
+                      AppFlowy's before-user-created hook is disabled, enabled with another
+                      target, or configured to call public.check_signup_whitelist.
+                      This field reports configuration only and omits the hook URI.
                   mailer_autoconfirm:
                     type: boolean
                     example: false
