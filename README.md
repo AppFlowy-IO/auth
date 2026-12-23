@@ -933,8 +933,9 @@ Returns the publicly available settings for this auth instance.
 ```
 
 The AppFlowy `signup_whitelist_hook` field describes the running before-user-created hook.
-`disabled` means the hook is off. `configured` means it is enabled and resolves to
-`public.check_signup_whitelist`. Any other enabled target reports `wrong_target`.
+`disabled` means the hook is off. `configured` means it is enabled, uses the lowercase
+`pg-functions:` scheme and resolves to `public.check_signup_whitelist`. Any other enabled
+target reports `wrong_target`.
 Older versions may omit the field. The status does not check database permissions or
 whether a registration rule is enabled.
 

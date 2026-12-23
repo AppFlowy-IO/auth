@@ -62,7 +62,7 @@ func (a *API) signupWhitelistHook() string {
 	if !hook.Enabled {
 		return "disabled"
 	}
-	if hook.HookName != `"public"."check_signup_whitelist"` {
+	if !hook.IsPostgresHook() || hook.HookName != `"public"."check_signup_whitelist"` {
 		return "wrong_target"
 	}
 	return "configured"

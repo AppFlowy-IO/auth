@@ -88,6 +88,7 @@ func TestSettingsSignupWhitelistHook(t *testing.T) {
 		{"off", target, "disabled", false},
 		{"missing URI", "", "wrong_target", true},
 		{"wrong schema", "pg-functions:///other/check_signup_whitelist", "wrong_target", true},
+		{"unsupported scheme case", "PG-FUNCTIONS:///public/check_signup_whitelist", "wrong_target", true},
 		{"other hook", "https://hooks.example.test/private", "wrong_target", true},
 		{"enabled", target, "configured", true},
 	} {
