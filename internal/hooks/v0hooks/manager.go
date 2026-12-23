@@ -164,7 +164,7 @@ func (o *Manager) dispatch(
 		strings.HasPrefix(hookConfig.URI, "https:"):
 		err = o.http.Dispatch(ctx, hookConfig, input, output)
 
-	case strings.HasPrefix(hookConfig.URI, "pg-functions:"):
+	case hookConfig.IsPostgresHook():
 		err = o.pgfunc.Dispatch(ctx, hookConfig, conn, input, output)
 
 	default:

@@ -78,6 +78,38 @@ func TestSettings_EmailDisabled(t *testing.T) {
 	require.False(t, p.Email)
 }
 
+func TestSettingsSignupWhitelistHook(t *testing.T) {
+	const target = "pg-functions:///public/check_signup_whitelist"
+	for _, tc := range []struct {
+		name, uri, want string
+		enabled         bool
+	}{
+		{"missing", "", "disabled", false},
+		{"off", target, "disabled", false},
+		{"missing URI", "", "wrong_target", true},
+		{"wrong schema", "pg-functions:///other/check_signup_whitelist", "wrong_target", true},
+		{"unsupported scheme case", "PG-FUNCTIONS:///public/check_signup_whitelist", "wrong_target", true},
+		{"other hook", "https://hooks.example.test/private", "wrong_target", true},
+		{"enabled", target, "configured", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := &API{config: &conf.GlobalConfiguration{}}
+			hook := &api.config.Hook.BeforeUserCreated
+			hook.Enabled, hook.URI = tc.enabled, tc.uri
+			require.NoError(t, hook.PopulateExtensibilityPoint())
+			w := httptest.NewRecorder()
+			require.NoError(t, api.Settings(w, httptest.NewRequest(http.MethodGet, "/settings", nil)))
+			require.Equal(t, http.StatusOK, w.Code)
+			if tc.uri != "" {
+				require.NotContains(t, w.Body.String(), tc.uri)
+			}
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			require.Equal(t, tc.want, body["signup_whitelist_hook"])
+		})
+	}
+}
+
 func TestSettingsSCIMSAMLAccountRole(t *testing.T) {
 	api := &API{config: &conf.GlobalConfiguration{}}
 	for _, role := range []string{"authenticated", "employee", ""} {

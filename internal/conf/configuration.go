@@ -939,6 +939,12 @@ func validateHTTPHookSecrets(secrets []string) error {
 	return nil
 }
 
+// IsPostgresHook follows the dispatcher's literal scheme check. URL parsing
+// alone lowercases the scheme and can populate HookName for an unsupported URI.
+func (e *ExtensibilityPointConfiguration) IsPostgresHook() bool {
+	return strings.HasPrefix(e.URI, "pg-functions:")
+}
+
 func (e *ExtensibilityPointConfiguration) PopulateExtensibilityPoint() error {
 	u, err := url.Parse(e.URI)
 	if err != nil {

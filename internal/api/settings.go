@@ -50,6 +50,22 @@ type Settings struct {
 	SCIMLoginEmailChangeVersion int `json:"scim_login_email_change_version"`
 	// Cloud must verify GoTrue support before enabling a managed domain.
 	ManagedDomainPolicyVersion int `json:"managed_domain_policy_version"`
+	// Report only the configured destination category. Other hooks may carry
+	// credentials in their URL and must never be exposed by public discovery.
+	SignupWhitelistHook string `json:"signup_whitelist_hook"`
+}
+
+// Compare the resolved function that the running hook manager will call.
+// A configured hook alone says nothing about the database's policy switch.
+func (a *API) signupWhitelistHook() string {
+	hook := a.config.Hook.BeforeUserCreated
+	if !hook.Enabled {
+		return "disabled"
+	}
+	if !hook.IsPostgresHook() || hook.HookName != `"public"."check_signup_whitelist"` {
+		return "wrong_target"
+	}
+	return "configured"
 }
 
 func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
@@ -85,6 +101,7 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 			Zoom:           config.External.Zoom.Enabled,
 		},
 		DisableSignup:               config.DisableSignup,
+		SignupWhitelistHook:         a.signupWhitelistHook(),
 		MailerAutoconfirm:           config.Mailer.Autoconfirm,
 		PhoneAutoconfirm:            config.Sms.Autoconfirm,
 		SmsProvider:                 config.Sms.Provider,
